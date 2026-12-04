@@ -423,7 +423,7 @@ class AllDebrid:
 
 
 
-	def resolve_magnet(self, magnet_url, info_hash, season, episode, ep_title, premiered=None):
+	def resolve_magnet(self, magnet_url, info_hash, season, episode, ep_title, premiered=None, returnAll=False):
 		from resources.lib.modules.source_utils import seas_ep_filter, extras_filter
 		try:
 			failed_reason, media_id, file_url, transfer_id = 'Unknown', None, None, None
@@ -495,7 +495,7 @@ class AllDebrid:
 				if not self.store_to_cloud: self.delete_transfer(transfer_id)
 				log_utils.log('AllDebrid: FAILED TO RESOLVE MAGNET "%s" : (%s)' % (magnet_url, failed_reason), __name__, log_utils.LOGWARNING)
 				return None
-			file_url = self.unrestrict_link(media_id)
+			file_url = self.unrestrict_link(media_id, returnAll=returnAll)
 			if not self.store_to_cloud:
 				self.delete_transfer(transfer_id)
 				transfer_id = None

@@ -249,8 +249,9 @@ class source:
 				'episode[.-]?%d[.-]' % int(self.episode),
 				'episode[.-]?%02d[.-]' % int(self.episode)]
 
-	def resolve(self, url):
+	def resolve(self, url, returnAll=False):
 		try:
+			if returnAll: return cache.get(AllDebrid().unrestrict_link, 48, url, True)
 			url = cache.get(AllDebrid().unrestrict_link, 48, url)
 			return url
 		except:
