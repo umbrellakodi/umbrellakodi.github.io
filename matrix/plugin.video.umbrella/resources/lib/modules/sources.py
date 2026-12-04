@@ -9,7 +9,7 @@ import re
 from sys import exit as sysexit
 from threading import Thread
 from time import time
-from urllib.parse import unquote, quote_plus, urlsplit
+from urllib.parse import unquote, quote_plus
 from sqlite3 import dbapi2 as database
 from resources.lib.database import metacache, providerscache
 from resources.lib.modules import cleandate
@@ -18,6 +18,7 @@ from resources.lib.modules import debrid
 from resources.lib.modules import log_utils
 from resources.lib.modules import string_tools
 from resources.lib.modules import source_preferences
+from resources.lib.modules import source_validation
 from resources.lib.modules.playback_metadata import normalize as normalize_playback_meta, loads_meta
 from resources.lib.modules.source_utils import supported_video_extensions, getFileType, aliases_check
 from resources.lib.cloud_scrapers import cloudSources
@@ -33,15 +34,6 @@ season_expiry = timedelta(hours=48)
 show_expiry = timedelta(hours=48)
 video_extensions = supported_video_extensions()
 internal_scrapers_clouds_list = [('realdebrid', 'rd_cloud', 'rd'), ('premiumize', 'pm_cloud', 'pm'), ('alldebrid', 'ad_cloud', 'ad'),('torbox', 'tb_cloud', 'tb'),('offcloud', 'oc_cloud', 'oc')]
-
-def _is_alldebrid_stream_url(url):
-	"""Recognize AllDebrid CDN URLs whose paths omit the filename."""
-	try:
-		parsed = urlsplit(url.split('|', 1)[0])
-		return (parsed.scheme in ('http', 'https') and bool(parsed.path.strip('/'))
-			and bool(parsed.hostname) and parsed.hostname.endswith('.debrid.it'))
-	except (AttributeError, TypeError, ValueError):
-		return False
 
 def _natural_sort_key(value):
 	return [int(part) if part.isdigit() else part.lower() for part in re.split(r'(\d+)', value or '')]
@@ -530,7 +522,8 @@ class Sources:
 						progressDialog.update(int((100 / float(len(resolve_items))) * i), label)
 					except: 
 						progressDialog.update(int((100 / float(len(resolve_items))) * i), '[COLOR %s]Resolving...[/COLOR]%s' % (self.highlight_color, resolve_items[i]['name']))
-					w = Thread(target=self.sourcesResolve, args=(resolve_items[i],))
+					resolution = []
+					w = Thread(target=self._resolve_playback_source, args=(resolve_items[i], resolution))
 					w.start()
 					for x in range(40):
 						try:
@@ -544,11 +537,13 @@ class Sources:
 						except: pass
 						if not w.is_alive(): break
 						control.sleep(200)
-					if not self.url: continue
-					# if not any(x in self.url.lower() for x in video_extensions):
-					if not any(x in self.url.lower() for x in video_extensions) and 'plex.direct:' not in self.url and 'torbox' not in self.url and 'tb-cdn' not in self.url and 'plugin://plugin.video.composite_for_plex' not in self.url and not _is_alldebrid_stream_url(self.url):
-						log_utils.log('Playback not supported for (playItem()): %s' % self.url, level=log_utils.LOGWARNING)
+					if not resolution: continue
+					url, details = resolution[0]
+					if not url: continue
+					if not source_validation.is_supported_url(url, video_extensions, details):
+						log_utils.log('Playback not supported for (playItem()): %s' % url, level=log_utils.LOGWARNING)
 						continue
+					self.url = url
 					if homeWindow.getProperty('umbrella.window_keep_alive') != 'true':
 						try: progressDialog.close()
 						except: pass
@@ -562,9 +557,9 @@ class Sources:
 						getattr(self, 'imdb', meta.get('imdb', '') if isinstance(meta, dict) else ''),
 						getattr(self, 'tmdb', meta.get('tmdb', '') if isinstance(meta, dict) else ''),
 						getattr(self, 'tvdb', meta.get('tvdb', '') if isinstance(meta, dict) else ''),
-						self.url, meta
+						url, meta
 					)
-					return self.url
+					return url
 				except: log_utils.error()
 			try: progressDialog.close()
 			except: pass
@@ -903,17 +898,17 @@ class Sources:
 					control.sleep(1000)
 					try:
 						if control.monitor.abortRequested(): return sysexit()
-						url = self.sourcesResolve(next_sources[i])
+						url, details = self._resolve_playback_source(next_sources[i])
 						if not url:
 							if self.debuglog:
 								log_utils.log('preResolve failed for : next_sources[i]=%s' % str(next_sources[i]), level=log_utils.LOGWARNING)
 							continue
-						# if not any(x in url.lower() for x in video_extensions):
-						if not any(x in self.url.lower() for x in video_extensions) and 'plex.direct:' not in self.url and 'torbox' not in self.url and 'tb-cdn' not in self.url and 'plugin://plugin.video.composite_for_plex' not in self.url and not _is_alldebrid_stream_url(self.url):
+						if not source_validation.is_supported_url(url, video_extensions, details):
 							if self.debuglog:
 								log_utils.log('preResolve Playback not supported for (sourcesAutoPlay()): %s' % url, level=log_utils.LOGWARNING)
 							continue
 						if url:
+							self.url = url
 							control.sleep(500)
 							player_hasVideo = control.condVisibility('Player.HasVideo')
 							if player_hasVideo: # do not setPropery if user stops playback quickly because "onPlayBackStopped" is already called and won't be able to clear it.
@@ -1523,13 +1518,13 @@ class Sources:
 				except: progressDialog.update(int((100 / float(len(items))) * i), '[COLOR %s]Resolving...[/COLOR]%s' % (self.highlight_color, items[i]['name']))
 				try:
 					if control.monitor.abortRequested(): return sysexit()
-					url = self.sourcesResolve(items[i])
-					# if not any(x in url.lower() for x in video_extensions):
-					if not any(x in self.url.lower() for x in video_extensions) and 'plex.direct:' not in self.url and 'torbox' not in self.url and 'tb-cdn' not in self.url and 'plugin://plugin.video.composite_for_plex' not in self.url and not _is_alldebrid_stream_url(self.url):
-						log_utils.log('Playback not supported for (sourcesAutoPlay()): %s' % url, level=log_utils.LOGWARNING)
+					candidate_url, details = self._resolve_playback_source(items[i])
+					if not source_validation.is_supported_url(candidate_url, video_extensions, details):
+						log_utils.log('Playback not supported for (sourcesAutoPlay()): %s' % candidate_url, level=log_utils.LOGWARNING)
 						continue
-					if url:
-						break
+					url = candidate_url
+					self.url = url
+					break
 				except: pass
 			except: log_utils.error()
 		if homeWindow.getProperty('umbrella.window_keep_alive') != 'true':
@@ -1538,10 +1533,20 @@ class Sources:
 			del progressDialog
 		return url
 
-	def sourcesResolve(self, item):
+	def _resolve_playback_source(self, item, result=None):
+		"""Keep API metadata local to this resolution, including threaded playback."""
+		details = {}
+		url = self.sourcesResolve(item, details)
+		resolution = (url, details)
+		if result is not None: result.append(resolution)
+		return resolution
+
+	def sourcesResolve(self, item, resolved_info=None):
+		"""Resolve to a string; playback collectors own their per-attempt state."""
+		if resolved_info is not None: resolved_info.clear()
 		try:
 			url = item['url']
-			self.url = None
+			if resolved_info is None: self.url = None
 			debrid_provider = item['debrid'] if item.get('debrid') else ''
 		except: log_utils.error()
 		if 'magnet:' in url:
@@ -1572,8 +1577,13 @@ class Sources:
 					else: return
 					
 					premiered = meta.get('premiered') or meta.get('firstaired') if isinstance(meta, dict) else None
-					url = debrid_function().resolve_magnet(url, item['hash'], season, episode, title, premiered=premiered)
-					self.url = url
+					if debrid_provider == 'AllDebrid' and resolved_info is not None:
+						response = debrid_function().resolve_magnet(url, item['hash'], season, episode, title, premiered=premiered, returnAll=True)
+						resolved_info.update(source_validation.resolution_details(response))
+						url = resolved_info.get('url')
+					else:
+						url = debrid_function().resolve_magnet(url, item['hash'], season, episode, title, premiered=premiered)
+					if resolved_info is None: self.url = url
 					return url
 				except:
 					log_utils.error()
@@ -1586,8 +1596,13 @@ class Sources:
 					if item['provider'] in direct_sources:
 						try:
 							call = [i[1] for i in self.sourceDict if i[0] == item['provider']][0]
-							url = call().resolve(url)
-							self.url = url
+							if item['provider'] == 'ad_cloud' and resolved_info is not None:
+								response = call().resolve(url, returnAll=True)
+								resolved_info.update(source_validation.resolution_details(response))
+								url = resolved_info.get('url')
+							else:
+								url = call().resolve(url)
+							if resolved_info is None: self.url = url
 							return url
 						except: pass
 					else:
@@ -1599,10 +1614,10 @@ class Sources:
 								if resolved:
 									if getSetting('easynews.seekable') != 'true':
 										resolved += '|seekable=0'
-									self.url = resolved
+									if resolved_info is None: self.url = resolved
 									return resolved
 							except: log_utils.error()
-						self.url = url
+						if resolved_info is None: self.url = url
 						return url
 				else: # hosters
 					if debrid_provider == 'Real-Debrid':
@@ -1613,8 +1628,13 @@ class Sources:
 						from resources.lib.debrid.alldebrid import AllDebrid as debrid_function
 					#elif debrid_provider == 'TorBox':
 					#	from resources.lib.debrid.torbox import TorBox as debrid_function
-					url = debrid_function().unrestrict_link(url)
-					self.url = url
+					if debrid_provider == 'AllDebrid' and resolved_info is not None:
+						response = debrid_function().unrestrict_link(url, returnAll=True)
+						resolved_info.update(source_validation.resolution_details(response))
+						url = resolved_info.get('url')
+					else:
+						url = debrid_function().unrestrict_link(url)
+					if resolved_info is None: self.url = url
 					return url
 			except:
 				log_utils.error()
