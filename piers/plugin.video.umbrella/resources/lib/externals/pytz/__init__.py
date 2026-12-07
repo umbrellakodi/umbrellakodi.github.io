@@ -10,7 +10,13 @@ on how to use these modules.
 
 import sys
 import datetime
+import errno
+import io
 import os.path
+import struct
+import threading
+import zipfile
+import zlib
 
 from resources.lib.externals.pytz.exceptions import AmbiguousTimeError
 from resources.lib.externals.pytz.exceptions import InvalidTimeError
@@ -75,6 +81,74 @@ else:  # Python 2.x
         return s.encode('ASCII')
 
 
+# Umbrella: the zoneinfo data ships as one zoneinfo.zip instead of ~600 small
+# files, because unpacking that many files makes add-on updates very slow on
+# some platforms (about 80 s on Xbox). The archive index is parsed once into
+# _zoneinfo_index (name -> data offset, sizes, CRC); each read then opens the
+# file, seeks to one member and closes it again. Reopening the archive with
+# ZipFile per read cost 25-40 ms per zone on an ARM Shield, against ~1 ms for
+# a plain file. No handle stays open: on Windows/Xbox an open handle would stop
+# Kodi from replacing the file on the next update.
+_ZONEINFO_ZIP = os.path.join(os.path.dirname(__file__), 'zoneinfo.zip')
+_zoneinfo_names = None
+_zoneinfo_index = None
+_zoneinfo_lock = threading.Lock()
+
+
+def _build_zoneinfo_index():
+    global _zoneinfo_names, _zoneinfo_index
+    index = {}
+    with zipfile.ZipFile(_ZONEINFO_ZIP) as zf, open(_ZONEINFO_ZIP, 'rb') as fh:
+        for zi in zf.infolist():
+            if zi.is_dir():
+                continue
+            # Local header: 30 fixed bytes, then file name and extra field.
+            fh.seek(zi.header_offset + 26)
+            name_len, extra_len = struct.unpack('<HH', fh.read(4))
+            data_offset = zi.header_offset + 30 + name_len + extra_len
+            index[zi.filename] = (data_offset, zi.compress_size,
+                                  zi.compress_type, zi.CRC)
+    _zoneinfo_index = index
+    _zoneinfo_names = frozenset(index)
+
+
+def _zoneinfo_zip_names():
+    """Return the member names of zoneinfo.zip, or None if it is absent."""
+    if _zoneinfo_names is None:
+        with _zoneinfo_lock:
+            if _zoneinfo_names is None:
+                if not os.path.exists(_ZONEINFO_ZIP):
+                    return None
+                _build_zoneinfo_index()
+    return _zoneinfo_names
+
+
+def _read_zoneinfo_member(member):
+    for attempt in (1, 2):
+        offset, size, method, crc = _zoneinfo_index[member]
+        with open(_ZONEINFO_ZIP, 'rb') as fh:
+            fh.seek(offset)
+            raw = fh.read(size)
+        try:
+            if method == zipfile.ZIP_DEFLATED:
+                data = zlib.decompress(raw, -15)
+            elif method == zipfile.ZIP_STORED:
+                data = raw
+            else:
+                raise IOError(errno.EINVAL, 'Unsupported zoneinfo compression', member)
+        except zlib.error:
+            data = None
+        if data is not None and zlib.crc32(data) & 0xffffffff == crc:
+            return data
+        if attempt == 1:
+            # The archive changed under us (add-on updated in place): reindex once.
+            with _zoneinfo_lock:
+                _build_zoneinfo_index()
+            if member not in _zoneinfo_names:
+                break
+    raise IOError(errno.EIO, 'Corrupt zoneinfo resource', member)
+
+
 def open_resource(name):
     """Open a resource from the zoneinfo subdir for reading.
 
@@ -91,6 +165,11 @@ def open_resource(name):
     zoneinfo_dir = os.environ.get('PYTZ_TZDATADIR', None)
     if zoneinfo_dir is not None:
         filename = os.path.join(zoneinfo_dir, *name_parts)
+    elif _zoneinfo_zip_names() is not None:
+        member = '/'.join(name_parts)
+        if member not in _zoneinfo_names:
+            raise IOError(errno.ENOENT, 'No such zoneinfo resource', member)
+        return io.BytesIO(_read_zoneinfo_member(member))
     else:
         filename = os.path.join(os.path.dirname(__file__),
                                 'zoneinfo', *name_parts)
@@ -118,6 +197,11 @@ def resource_exists(name):
             # PYTZ_SKIPEXISTSCHECK flag to skip checking
             # for the presence of the resource file on disk.
             return True
+        if (os.environ.get('PYTZ_TZDATADIR', None) is None
+                and _zoneinfo_zip_names() is not None):
+            # Umbrella: answer from the archive index instead of reading
+            # every zone (all_timezones checks ~600 names on first use).
+            return '/'.join(name.lstrip('/').split('/')) in _zoneinfo_names
         open_resource(name).close()
         return True
     except IOError:

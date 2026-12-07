@@ -66,7 +66,7 @@
                         <top>0</top>
                         <width>40</width>
                         <height>40</height>
-                        <texture>$INFO[ListItem.Property(image)]</texture>
+                        <texture colordiffuse="$INFO[ListItem.Property(label)]">common/umbwhite.png</texture>
                     </control>
                 </itemlayout>
                 <focusedlayout height="44" width="44">
@@ -84,7 +84,7 @@
                             <top>2</top>
                             <width>40</width>
                             <height>40</height>
-                            <texture>$INFO[ListItem.Property(image)]</texture>
+                            <texture colordiffuse="$INFO[ListItem.Property(label)]">common/umbwhite.png</texture>
                         </control>
                     </control>
                 </focusedlayout>
@@ -160,7 +160,7 @@
                     <width>240</width>
                     <height>100</height>
                     <aspectratio>stretch</aspectratio>
-                    <texture diffuse="common/landscape_w284_h160.png">$INFO[Container(2000).ListItem.Property(image)]</texture>
+                    <texture diffuse="common/landscape_w284_h160.png" colordiffuse="$INFO[Container(2000).ListItem.Property(label)]">common/umbwhite.png</texture>
                 </control>
             </control>
         </control>

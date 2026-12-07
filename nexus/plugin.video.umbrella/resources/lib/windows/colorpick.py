@@ -6,7 +6,6 @@ from resources.lib.modules.control import dialog, setting as getSetting, isDarkC
 button_ids = (10, 11)
 palettes = {'rainbow': colors.rainbow}
 palette_list = ['rainbow']
-colorpalette_path = 'color_palette2/'
 
 class ColorPick(BaseDialog):
     def __init__(self, *args, **kwargs):
@@ -16,7 +15,6 @@ class ColorPick(BaseDialog):
         self.current_value = self.kwargs.get('current_value')
         self.window_id = 2000
         self.selected = None
-        self.texture_location = colorpalette_path + '%s.png'
         self.current_palette = palette_list[0]
         self.make_menu()
         self.lightordark = getSetting('dialogs.lightordarkmode')
@@ -66,8 +64,9 @@ class ColorPick(BaseDialog):
             for count, item in enumerate(palettes[self.current_palette]):
                 try:
                     listitem = self.make_listitem()
+                    # The skin tints common/umbwhite.png with this ARGB value
+                    # (one image instead of 527 per-colour PNGs).
                     listitem.setProperty('label', item)
-                    listitem.setProperty('image', self.texture_location % item)
                     yield listitem
                 except: pass
         current_palette = palettes[self.current_palette]
