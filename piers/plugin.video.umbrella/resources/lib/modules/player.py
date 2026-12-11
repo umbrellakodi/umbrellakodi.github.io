@@ -3,12 +3,13 @@
 	Umbrella Add-on
 """
 
+from base64 import b64encode
 from hashlib import md5
 from threading import Thread
 from json import dumps as jsdumps, loads as jsloads
 from sys import argv
 from sqlite3 import dbapi2 as database
-from urllib.parse import unquote
+from urllib.parse import unquote, parse_qsl, urlencode
 import xbmc
 from resources.lib.database.cache import clear_local_bookmarks
 from resources.lib.database.metacache import fetch as fetch_metacache
@@ -46,6 +47,8 @@ from resources.lib.modules.playback_progress import MIN_RESUME_PERCENT as _MIN_S
 # resume_percent of the file's real length.
 _RESUME_BY_PERCENT = 1.0
 
+def _upnext_enabled():
+	return bool(control.addonEnabled('service.upnext'))
 
 def _remote_playback_enabled(scrobble_source, provider_source, markwatched_setting):
 	"""Local resume tracking does not send remote progress/scrobble events."""
@@ -192,6 +195,214 @@ def _floppy_completion_reached(current_time, media_length, credits=None, next_ep
 	return duration > 0 and position >= duration * 0.9
 
 
+class UpNextBridge:
+	"""Send next episode and segment timestamps to service.upnext when installed."""
+	def __init__(self, player):
+		self.player = player
+		self.sent = False
+
+	def reset(self):
+		self.sent = False
+
+	def is_available(self):
+		return bool(_upnext_enabled() and self.player.enable_playnext)
+
+	def _episode_dict(self, meta, fallback_showtitle='', fallback_season=None, fallback_episode=None):
+		meta = meta or {}
+		art = meta.get('art') if isinstance(meta.get('art'), dict) else {}
+		season_val = meta.get('season') if meta.get('season') is not None else fallback_season
+		episode_val = meta.get('episode') if meta.get('episode') is not None else fallback_episode
+		base_ep_id = meta.get('episodeid') or meta.get('tmdb') or meta.get('tvdb') or meta.get('imdb') or ''
+		ep_id = '%s_s%se%s' % (base_ep_id, season_val or 0, episode_val or 0) if base_ep_id else ''
+		show_id = meta.get('tvshowid') or meta.get('tmdb') or meta.get('tvdb') or meta.get('imdb') or ''
+		ep_thumb = meta.get('thumb') or art.get('thumb') or meta.get('icon') or art.get('icon') or ''
+		thumb = (ep_thumb or meta.get('landscape') or art.get('tvshow.landscape') or art.get('landscape')
+			or meta.get('fanart') or art.get('tvshow.fanart') or art.get('fanart') or control.addonThumb())
+		clearart = meta.get('clearart') or art.get('tvshow.clearart') or art.get('clearart') or ''
+		clearlogo = meta.get('clearlogo') or art.get('tvshow.clearlogo') or art.get('clearlogo') or ''
+		landscape = meta.get('landscape') or art.get('tvshow.landscape') or art.get('landscape') or ''
+		poster = meta.get('season_poster') or meta.get('poster') or art.get('tvshow.poster') or art.get('poster') or ''
+		try:
+			runtime = int(float(meta.get('duration') or meta.get('runtime') or 0))
+			if 0 < runtime < 300: runtime *= 60
+		except Exception:
+			runtime = 0
+		return {
+			'episodeid': str(ep_id),
+			'tvshowid': str(show_id),
+			'title': str(meta.get('title') or ''),
+			'art': {
+				'thumb': str(thumb or ''),
+				'tvshow.clearart': str(clearart or ''),
+				'tvshow.clearlogo': str(clearlogo or ''),
+				'tvshow.fanart': str(thumb or ''),
+				'tvshow.landscape': str(landscape or ''),
+				'tvshow.poster': str(poster or ''),
+			},
+			'season': str(season_val) if season_val is not None else '',
+			'episode': str(episode_val) if episode_val is not None else '',
+			'showtitle': str(meta.get('tvshowtitle') or meta.get('showtitle') or fallback_showtitle or ''),
+			'plot': str(meta.get('plot') or ''),
+			'playcount': int(meta.get('playcount') or 0),
+			'rating': meta.get('rating') if meta.get('rating') not in (None, '') else 0,
+			'firstaired': str(meta.get('premiered') or meta.get('firstaired') or ''),
+			'runtime': runtime,
+		}
+
+	def _skip_segments(self, skip_intro=None, skip_recaps=None):
+		segments = []
+		if self.player.skip_intro_enabled and skip_intro and len(skip_intro) >= 2:
+			try:
+				start, end = float(skip_intro[0]), float(skip_intro[1])
+				if start >= 0 and end > start:
+					segments.append({'kind': 'intro', 'start': start, 'end': end})
+			except Exception: pass
+		if self.player.skip_recap_enabled and skip_recaps:
+			for recap in skip_recaps:
+				if not recap or len(recap) < 2: continue
+				try:
+					start, end = float(recap[0]), float(recap[1])
+					if start >= 0 and end > start:
+						segments.append({'kind': 'recap', 'start': start, 'end': end})
+				except Exception: pass
+		return segments
+
+	def _build_tmdbhelper_next(self, next_item):
+		if not isinstance(next_item, dict):
+			return None, None
+		tmdb_id = next_item.get('tmdb') or self.player.tmdb
+		season_num = next_item.get('season')
+		episode_num = next_item.get('episode')
+		if not tmdb_id or season_num is None or episode_num is None:
+			return None, None
+		query = urlencode({
+			'info': 'play',
+			'tmdb_type': 'tv',
+			'tmdb_id': str(tmdb_id),
+			'season': str(season_num),
+			'episode': str(episode_num),
+		})
+		return 'plugin://plugin.video.themoviedb.helper/?%s' % query, next_item
+
+	def _resolve_next_episode(self):
+		next_index = _next_playlist_index()
+		if next_index is not None:
+			try:
+				playlist_url = control.playlist[next_index].getPath()
+				if playlist_url and 'plugin.video.themoviedb.helper' in playlist_url:
+					params = dict(parse_qsl(playlist_url.split('?', 1)[1])) if '?' in playlist_url else {}
+					meta = jsloads(params.get('meta')) if params.get('meta') else {}
+					return playlist_url, meta if isinstance(meta, dict) else {}
+			except Exception:
+				pass
+		try:
+			if self.player.season is None or self.player.episode is None:
+				return None, None
+			from resources.lib.menus import seasons, episodes
+			seasons_list = seasons.Seasons().tmdb_list(tvshowtitle='', imdb='', tmdb=self.player.tmdb, tvdb='', art=None) or []
+			season_nums = []
+			for s in seasons_list:
+				if isinstance(s, dict) and s.get('season') is not None:
+					try: season_nums.append(int(s.get('season')))
+					except (TypeError, ValueError): pass
+			if not season_nums:
+				return None, None
+			show_meta = dict(self.player.meta or {})
+			ep_data = [
+				episodes.Episodes().get(
+					show_meta.get('tvshowtitle') or self.player.title,
+					show_meta.get('year') or self.player.year,
+					self.player.imdb, self.player.tmdb, self.player.tvdb,
+					show_meta, season=i, create_directory=False
+				) for i in season_nums
+			]
+			items = [i for e in ep_data for i in e if isinstance(i, dict) and i.get('unaired') != 'true']
+			s_cur, e_cur = int(self.player.season), int(self.player.episode)
+			for idx, ep in enumerate(items):
+				try:
+					if int(ep.get('season')) == s_cur and int(ep.get('episode')) == e_cur:
+						if idx + 1 < len(items):
+							nxt = items[idx + 1]
+							if isinstance(nxt, dict):
+								if int(nxt.get('season') or 0) > s_cur and not self.player.multi_season:
+									return None, None
+								if getattr(self.player, '_launched_from_tmdbhelper', False) and control.addonInstalled('plugin.video.themoviedb.helper'):
+									tmdb_url, tmdb_meta = self._build_tmdbhelper_next(nxt)
+									if tmdb_url:
+										return tmdb_url, tmdb_meta
+								built = episodes.Episodes().episodeDirectory([nxt], next=False, playlist=True)
+								for u, _, _ in built:
+									if u:
+										return u, nxt
+						break
+				except (TypeError, ValueError):
+					continue
+		except Exception:
+			log_utils.error()
+		return None, None
+
+	def send(self, running_path=None):
+		if self.player.media_type != 'episode' or self.sent or not self.is_available(): return
+		if running_path:
+			try:
+				if not self.player.isPlayingVideo() or self.player.getPlayingFile() != running_path:
+					return
+			except Exception:
+				return
+		segments = self._skip_segments(self.player.skip_intro, self.player.skip_recaps)
+		credits_sec = 0.0
+		if self.player.segment_credits is not None:
+			try:
+				val = float(self.player.segment_credits)
+				if val > 0:
+					credits_sec = val
+			except Exception:
+				pass
+
+		next_url, next_meta = self._resolve_next_episode()
+		if self.player.debuglog:
+			log_utils.log('UpNextBridge.send: next_url=%s launched_from_tmdbhelper=%s' % (next_url, getattr(self.player, '_launched_from_tmdbhelper', False)), level=log_utils.LOGDEBUG)
+		if not next_url and not segments and credits_sec <= 0:
+			return
+
+		current_payload = self._episode_dict(
+			self.player.meta,
+			fallback_showtitle=self.player.title,
+			fallback_season=self.player.season,
+			fallback_episode=self.player.episode,
+		)
+		payload = {
+			'current_episode': current_payload,
+		}
+		if next_url:
+			next_payload = self._episode_dict(next_meta, fallback_showtitle=current_payload['showtitle'])
+			payload['next_episode'] = next_payload
+			payload['play_url'] = next_url
+		if segments:
+			payload['skip_segments'] = segments
+		if credits_sec > 0:
+			payload['notification_offset'] = credits_sec
+
+		encoded = b64encode(jsdumps(payload, ensure_ascii=False).encode('utf-8')).decode('utf-8')
+		addon_id = control.addonInfo('id') or 'plugin.video.umbrella'
+		rpc_payload = {
+			'jsonrpc': '2.0',
+			'id': 1,
+			'method': 'JSONRPC.NotifyAll',
+			'params': {
+				'sender': '%s.SIGNAL' % addon_id,
+				'message': 'upnext_data',
+				'data': [encoded],
+			},
+		}
+		try:
+			res = jsloads(control.jsonrpc(jsdumps(rpc_payload)))
+			if res.get('result') == 'OK':
+				self.sent = True
+		except Exception:
+			log_utils.error()
+
+
 class Player(xbmc.Player):
 	def __init__(self):
 		xbmc.Player.__init__(self)
@@ -201,8 +412,8 @@ class Player(xbmc.Player):
 		self.playback_resumed = False
 		self.onPlayBackStopped_ran = False
 		self.scrobble_sent = False
-		self.scrobble_sent = False
 		self.av_started_ran = False
+		self.upnext = UpNextBridge(self)
 		self._playback_path = None
 		self.media_type = None
 		self.DBID = None
@@ -249,8 +460,23 @@ class Player(xbmc.Player):
 		self.custom_rewatch = False
 		playerWindow.setProperty('umbrella.playnextPlayPressed', str(0))
 
+	def _umbrella_playnext_active(self):
+		return bool(self.enable_playnext and not self.upnext.is_available())
+
 	def play_source(self, title, year, season, episode, imdb, tmdb, tvdb, url, meta, debridPackCall=False):
 		self._playback_folder = control.infoLabel('Container.FolderPath')
+		plugin_name = (control.infoLabel('Container.PluginName') or '').lower()
+		folder_path = (self._playback_folder or '').lower()
+		current_playing = ''
+		try:
+			current_playing = (self.getPlayingFile() or '').lower()
+		except Exception:
+			pass
+		self._launched_from_tmdbhelper = (
+			'plugin.video.themoviedb.helper' in plugin_name
+			or 'plugin.video.themoviedb.helper' in folder_path
+			or 'plugin.video.themoviedb.helper' in current_playing
+		)
 		#if self.debuglog:
 			#try:
 				#log_utils.log('play_source Title: %s Type: %s' % (str(title), type(title)), level=log_utils.LOGDEBUG)
@@ -351,7 +577,7 @@ class Player(xbmc.Player):
 					control.player.play(control.playlist)
 				else:
 					control.resolve(int(argv[1]), True, item)
-				if self.media_type == 'episode' and self.enable_playnext: self.addEpisodetoPlaylist()
+				if self.media_type == 'episode' and self._umbrella_playnext_active(): self.addEpisodetoPlaylist()
 				if self.debuglog:
 					log_utils.log('Played file as resolve.', level=log_utils.LOGDEBUG)
 			homeWindow.setProperty('script.trakt.ids', jsdumps(self.ids))
@@ -592,7 +818,7 @@ class Player(xbmc.Player):
 			from sys import argv
 			# The request URL identifies the incoming playlist entry before Kodi
 			# updates getposition(). Preserve that entry during plugin resolution.
-			if self.media_type == 'episode' and self.enable_playnext:
+			if self.media_type == 'episode' and self._umbrella_playnext_active():
 				try:
 					request_url = argv[0] + argv[2]
 					self._queue_current = ''
@@ -610,13 +836,13 @@ class Player(xbmc.Player):
 				# Resolving a standalone episode does not necessarily put it in
 				# Kodi's playlist (notably when launched from a skin widget).
 				# Seed it without launching a second player or cancelling the handle.
-				if self.media_type == 'episode' and self.enable_playnext and control.playlist.getposition() == -1 and control.playlist.size():
+				if self.media_type == 'episode' and self._umbrella_playnext_active() and control.playlist.getposition() == -1 and control.playlist.size():
 					# Replace only a detached queue we previously created. Other
 					# add-ons and user playlists must retain their entries.
 					owned = playerWindow.getProperty('umbrella.standalone.current')
 					if owned and control.playlist[0].getPath() == owned:
 						control.playlist.clear()
-				if self.media_type == 'episode' and self.enable_playnext and control.playlist.size() == 0:
+				if self.media_type == 'episode' and self._umbrella_playnext_active() and control.playlist.size() == 0:
 					playerWindow.clearProperty('umbrella.standalone.next')
 					self._standalone_playlist = self.singleItemPlaylist(item)
 					if self._standalone_playlist:
@@ -629,7 +855,7 @@ class Player(xbmc.Player):
 			# selection. Seed the current episode before appending the next one.
 			if self.media_type == 'episode' and (control.playlist.size() == 0 or control.playlist.getposition() == -1):
 				control.playlist.clear()
-				if getSetting('play.mode.tv') == '0' and self.enable_playnext:
+				if getSetting('play.mode.tv') == '0' and self._umbrella_playnext_active():
 					# Source select + playnext: add directly without cancelPlayback() to avoid
 					# resolve(False) on a stale handle triggering onPlayBackStopped and clearing the playlist
 					try:
@@ -716,7 +942,7 @@ class Player(xbmc.Player):
 		try: running_path = self.getPlayingFile() # original video that playlist playback started with
 		except: running_path = ''
 		if (self.media_type == 'episode' and running_path
-				and (self.skip_intro_enabled or self.skip_recap_enabled or self.playnext_method == '3')):
+				and (self.skip_intro_enabled or self.skip_recap_enabled or self.playnext_method == '3' or self.upnext.is_available())):
 			self._start_skip_intro_lookup(running_path)
 		if playerWindow.getProperty('umbrella.playlistStart_position'): pass
 		else:
@@ -777,7 +1003,7 @@ class Player(xbmc.Player):
 							self.watched_update_thread = Thread(target=playcount.markEpisodeDuringPlayback, args=(self.imdb, self.tvdb, self.season, self.episode, '5', self.tmdb))
 							self.watched_update_thread.start()
 							self.watched_during_playback = True
-						if self.enable_playnext and not self.play_next_triggered:
+						if self._umbrella_playnext_active() and not self.play_next_triggered:
 							playlist_size = int(control.playlist.size())
 							if _next_playlist_index() is not None:
 								if self.preScrape_triggered == False:
@@ -865,11 +1091,13 @@ class Player(xbmc.Player):
 				from resources.lib.indexers.segments import SegmentScraper
 				intro, recaps, credits = SegmentScraper(self.imdb, self.tmdb, self.season, self.episode).run()
 				if self.isPlayingVideo() and self.getPlayingFile() == running_path:
-					if self.skip_intro_enabled: self.skip_intro = intro
-					if self.skip_recap_enabled: self.skip_recaps = recaps
+					if self.skip_intro_enabled or self.upnext.is_available(): self.skip_intro = intro
+					if self.skip_recap_enabled or self.upnext.is_available(): self.skip_recaps = recaps
 					self.segment_credits = credits
 					if self.debuglog:
 						log_utils.log('Playback segments: intro=%s recaps=%s credits=%s' % (intro, recaps, credits), level=log_utils.LOGDEBUG)
+					if self.upnext.is_available() and not self.upnext.sent:
+						self.upnext.send(running_path)
 			except Exception:
 				log_utils.error()
 			finally:
@@ -880,6 +1108,7 @@ class Player(xbmc.Player):
 		thread.start()
 
 	def _maybe_show_skip_intro(self, running_path):
+		if self.upnext.is_available(): return
 		if self.skip_intro_prompted or not self.skip_intro: return
 		intro_start, intro_end = self.skip_intro
 		if self.current_time > intro_end:
@@ -890,6 +1119,7 @@ class Player(xbmc.Player):
 			self.skip_intro_prompted = True
 
 	def _maybe_show_skip_recap(self, running_path):
+		if self.upnext.is_available(): return
 		if not self.skip_recaps: return
 		for index, recap in enumerate(self.skip_recaps):
 			if index in self.skip_recaps_prompted: continue
@@ -939,10 +1169,6 @@ class Player(xbmc.Player):
 		thread.daemon = True
 		thread.start()
 		return True
-			
-	def isPlayingFile(self):
-		if self._running_path is None or self._running_path.startswith("plugin://"):
-			return False
 
 	def isPlayback(self):
 		# Kodi often starts playback where isPlaying() is true and isPlayingVideo() is false, since the video loading is still in progress, whereas the play is already started.
@@ -984,10 +1210,10 @@ class Player(xbmc.Player):
 		self.watched_during_playback = False
 		self.watched_update_thread = None
 		self.scrobble_sent = False
-		self.scrobble_sent = False
 		self.onPlayBackStopped_ran = False
 		# Initialize tracking for this resolved item only.
 		self.av_started_ran = False
+		self.upnext.reset()
 		self.playback_resumed = False
 		self._scrob_heartbeat_at = 0
 		self._punchplay_heartbeat_at = 0
@@ -1121,7 +1347,6 @@ class Player(xbmc.Player):
 
 	def _sendFinishedItemState(self, completed=False):
 		Bookmarks().reset(self.current_time, self.media_length, self.name, self.year)
-		self.scrobble_sent = True
 		self.scrobble_sent = True
 		_scrobble_source = getSetting('scrobble.source')
 		if self.traktCredentials and not trakt.isReadOnly() and _remote_playback_enabled(_scrobble_source, '1', 'trakt.markwatched'):
@@ -1289,7 +1514,6 @@ class Player(xbmc.Player):
 			_scrobble_source = getSetting('scrobble.source')
 			if not self.scrobble_sent:
 				self.scrobble_sent = True
-				self.scrobble_sent = True
 				if self.traktCredentials and not trakt.isReadOnly() and _remote_playback_enabled(_scrobble_source, '1', 'trakt.markwatched'):
 					Bookmarks().set_scrobble(self.current_time, self.media_length, self.media_type, self.imdb, self.tmdb, self.tvdb, self.season, self.episode, already_watched=self.watched_during_playback)
 				if self.simklCredentials and _remote_playback_enabled(_scrobble_source, '2', 'simkl.markwatched'):
@@ -1327,7 +1551,7 @@ class Player(xbmc.Player):
 			owner_url = getattr(self, '_queue_current', '')
 			owns_queue = (owner_url == playerWindow.getProperty('umbrella.queue.current')
 				if owner_url else getattr(self, '_standalone_playlist', False))
-			if (not playingfile and playlist_position == -1 and self.enable_playnext
+			if (not playingfile and playlist_position == -1 and self._umbrella_playnext_active()
 					and owns_queue and _next_playlist_index() is not None):
 				# The stream has ended. Start the queued episode now, without ever
 				# stopping/restarting the current stream during initial resolution.
@@ -1458,6 +1682,7 @@ class PlayNext(xbmc.Player):
 		self.playnext_theme = getSetting('playnext.theme')
 
 	def display_xml(self):
+		if _upnext_enabled(): return
 		try:
 			self.playing_file = self.getPlayingFile()
 		except:
@@ -1525,6 +1750,7 @@ class PlayNext(xbmc.Player):
 		return next_meta
 
 	def show_playnext_xml(self):
+		if _upnext_enabled(): return
 		try:
 			next_meta = self.getNext_meta()
 			if not next_meta:
@@ -1560,6 +1786,7 @@ class PlayNext(xbmc.Player):
 			self.play_next_triggered = True
 
 	def show_stillwatching_xml(self):
+		if _upnext_enabled(): return
 		try:
 			next_meta = self.getNext_meta()
 			if not next_meta: raise Exception()
@@ -1584,6 +1811,7 @@ class PlayNext(xbmc.Player):
 			self.play_next_triggered = True
 
 	def prescrapeNext(self):
+		if _upnext_enabled(): return
 		try:
 			if getSetting('play.mode.tv') == '0':
 				from resources.lib.modules import source_preferences
@@ -2027,6 +2255,7 @@ class Bookmarks:
 		log_utils.log('Bookmarks: no runtime for %s; resuming at %.1f%% using the file length' % (name, progress), level=log_utils.LOGDEBUG)
 		if ck: return None, None
 		return _RESUME_BY_PERCENT, None
+		self._launched_from_tmdbhelper = False
 
 	def get(self, name, imdb=None, tmdb=None, tvdb=None, season=None, episode=None, year='0', runtime=None, ck=False, kodi_resume=None):
 		self.trakt_resume_percent = None
