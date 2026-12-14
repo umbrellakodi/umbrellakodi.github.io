@@ -1,0 +1,3 @@
+[B]Update - v0.1.45 - Nov 1st, 2026 [/B]
+- Restore the original chapter-marker texture to fix playback seekbar texture-loading errors.
+- Remove the broken chapter entry from the packed textures so Kodi can load the restored image.

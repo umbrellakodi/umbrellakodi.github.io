@@ -23,7 +23,7 @@ GenerateRepo.app/Contents/Resources/applet.icns
 GenerateRepo.app/Contents/Resources/applet.rsrc
 GenerateRepo.app/Contents/Resources/description.rtfd/TXT.rtf
 GenerateRepo.app/Contents/Resources/Scripts/main.scpt
-matrix/plugin.video.umbrella/resources/artwork/umbrella/qr.png
+addons/plugin.video.umbrella/resources/artwork/umbrella/qr.png
 UmbrellaCopy.app/Contents/Info.plist
 UmbrellaCopy.app/Contents/MacOS/applet
 UmbrellaCopy.app/Contents/PkgInfo
@@ -31,4 +31,4 @@ UmbrellaCopy.app/Contents/Resources/applet.icns
 UmbrellaCopy.app/Contents/Resources/applet.rsrc
 UmbrellaCopy.app/Contents/Resources/description.rtfd/TXT.rtf
 UmbrellaCopy.app/Contents/Resources/Scripts/main.scpt
-matrix/plugin.video.umbrella/.claude
+addons/plugin.video.umbrella/.claude

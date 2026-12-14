@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<addon id="repository.umbrellakodi" name="Umbrella Testing Repository" version="1.4" provider-name="Umbrella">
+    <extension point="xbmc.addon.repository" name="Umbrella Testing Repository">
+        <!-- One folder for every Kodi version (Matrix and later) -->
+        <dir minversion="19.0.0">
+            <info compressed="false">https://raw.githubusercontent.com/umbrellakodi/umbrellakodi.github.io/main/zips/addons.xml</info>
+            <checksum>https://raw.githubusercontent.com/umbrellakodi/umbrellakodi.github.io/main/zips/addons.xml.md5</checksum>
+            <datadir zip="true">https://raw.githubusercontent.com/umbrellakodi/umbrellakodi.github.io/main/zips/</datadir>
+        </dir>
+    </extension>
+    <extension point="xbmc.addon.metadata">
+        <summary>Umbrella Testing Repository</summary>
+        <description>Testing repository for pre-release Umbrella add-ons. Public releases are available from the Umbrella Repository.</description>
+        <disclaimer></disclaimer>
+        <platform>all</platform>
+        <assets>
+            <icon>icon.png</icon>
+            <fanart>fanart.jpg</fanart>
+        </assets>
+    </extension>
+</addon>
