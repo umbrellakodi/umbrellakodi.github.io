@@ -521,6 +521,27 @@ def get_watched_movies_full():
 		except: pass
 	return result
 
+def get_movie_watched_times():
+	"""{('imdb', id) or ('tmdb', id): last_watched_at} for every watched movie."""
+	result = {}
+	try:
+		dbcon = get_connection()
+		dbcur = get_connection_cursor(dbcon)
+		_ensure_watched_tables(dbcur)
+		for imdb, tmdb, when in dbcur.execute('SELECT imdb, tmdb, last_watched_at FROM mdb_watched_movies').fetchall():
+			if not when: continue
+			for key in (('imdb', str(imdb or '')), ('tmdb', str(tmdb or ''))):
+				if key[1] and str(when) > str(result.get(key, '')): result[key] = str(when)
+	except:
+		from resources.lib.modules import log_utils
+		log_utils.error()
+	finally:
+		try: dbcur.close()
+		except: pass
+		try: dbcon.close()
+		except: pass
+	return result
+
 def update_last_watched_at(key='last_watched_at', timestamp=None):
 	try:
 		dbcon = get_connection()
@@ -781,6 +802,9 @@ def delete_bookmark(imdb, tvdb='', season='', episode='', tmdb=''):
 		from resources.lib.modules.episode_mapping import supported
 		if supported(tmdb) and episode:
 			dbcur.execute('DELETE FROM bookmarks WHERE tmdb=? AND season=? AND episode=?', (str(tmdb), str(season), str(episode)))
+		elif not episode and not season:
+			# Movies: a row can carry only one of the IDs (server rows can lack the IMDb ID).
+			dbcur.execute('''DELETE FROM bookmarks WHERE tvshowtitle='' AND ((imdb=? AND imdb!='') OR (tmdb=? AND tmdb!=''))''', (str(imdb or ''), str(tmdb or '')))
 		else:
 			dbcur.execute('''DELETE FROM bookmarks WHERE (imdb=? AND tvdb=? AND season=? AND episode=?)''', (imdb, tvdb, str(season) if season else '', str(episode) if episode else ''))
 		timestamp = datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%S.000Z")

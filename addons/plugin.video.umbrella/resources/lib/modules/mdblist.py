@@ -1279,26 +1279,40 @@ def _scrobble(endpoint, media_type, imdb, tmdb, tvdb, season, episode, percent):
 	except: log_utils.error()
 	return None
 
-# MDBList records a watch for any start at 80% or more. Umbrella decides when an
-# item is watched (markwatched.percent), so a resumed session must stay below that.
+# MDBList records a watch for any start or pause at 80% or more (a pause at 82%
+# answered "action": "scrobble" with a watched_at, live 2026-12-14). Umbrella decides
+# when an item is watched (markwatched.percent), so progress sent must stay below that.
 _MAX_START_PROGRESS = 79.0
+
+def _remote_progress(percent):
+	try: return min(float(percent or 0), _MAX_START_PROGRESS)
+	except (TypeError, ValueError): return 0
 
 def scrobbleStart(media_type, title='', tvshowtitle='', year='0', imdb='', tmdb='', tvdb='', season='', episode='', watched_percent=0):
 	try:
-		try: watched_percent = min(float(watched_percent or 0), _MAX_START_PROGRESS)
-		except (TypeError, ValueError): watched_percent = 0
-		_scrobble('/scrobble/start', media_type, imdb, tmdb, tvdb, season, episode, watched_percent)
+		_scrobble('/scrobble/start', media_type, imdb, tmdb, tvdb, season, episode, _remote_progress(watched_percent))
 	except: log_utils.error()
 
 def _clear_scrobble_session(media_type, imdb, tmdb, tvdb, season, episode):
-	"""Delete the item's scrobble session, active or paused. MDBList keeps a started
-	session open until it expires and then saves it as paused progress (~79%), which
-	puts finished items back into Finish Watching. 404 means there is no session."""
+	"""Close and delete the item's scrobble session. MDBList keeps a started session
+	open until it expires and then saves it as paused progress (~79%), which puts
+	finished items back into Finish Watching. /scrobble/clear only finds paused
+	sessions: an active one answers 404 "Scrobble session not found". So pause it
+	first, at 0%: below MDBList's 80% watch threshold, and below the 1% resume floor
+	if the clear then fails. With no session, the pause makes one that the clear
+	deletes. Verified against the live API (2026-12-14)."""
 	try:
-		post = __import__('json').dumps(_scrobble_item(media_type, imdb, tmdb, tvdb, season, episode))
-		response = session.post('%s/scrobble/clear' % mdblist_baseurl, data=post, headers=headers, timeout=_TIMEOUT)
-		if response.status_code == 401 and _refresh_token():
-			response = session.post('%s/scrobble/clear' % mdblist_baseurl, data=post, headers=headers, timeout=_TIMEOUT)
+		import json as _json
+		item = _scrobble_item(media_type, imdb, tmdb, tvdb, season, episode)
+		def _post(path, body):
+			response = session.post('%s%s' % (mdblist_baseurl, path), data=_json.dumps(body), headers=headers, timeout=_TIMEOUT)
+			if response.status_code == 401 and _refresh_token():
+				response = session.post('%s%s' % (mdblist_baseurl, path), data=_json.dumps(body), headers=headers, timeout=_TIMEOUT)
+			return response
+		paused = _post('/scrobble/pause', dict(item, progress=0.0))
+		if paused.status_code not in (200, 201):
+			log_utils.log('MDBList scrobble session pause failed: status=%s body=%r' % (paused.status_code, paused.text[:200]), level=log_utils.LOGWARNING)
+		response = _post('/scrobble/clear', item)
 		if response.status_code in (200, 201, 204, 404):
 			log_utils.log('MDBList scrobble session closed: %s imdb=%s tmdb=%s S%sE%s status=%s' % (media_type, imdb, tmdb, season, episode, response.status_code), level=log_utils.LOGDEBUG)
 			return True
@@ -1308,7 +1322,7 @@ def _clear_scrobble_session(media_type, imdb, tmdb, tvdb, season, episode):
 
 def scrobbleMovie(title, year, imdb, tmdb, watched_percent):
 	try:
-		result = _scrobble('/scrobble/pause', 'movie', imdb, tmdb, '', '', '', watched_percent)
+		result = _scrobble('/scrobble/pause', 'movie', imdb, tmdb, '', '', '', _remote_progress(watched_percent))
 		if result is not None and getSetting('scrobble.notify') == 'true':
 			control.notification(message=40657)
 		from datetime import datetime as _dt
@@ -1320,7 +1334,7 @@ def scrobbleMovie(title, year, imdb, tmdb, watched_percent):
 
 def scrobbleEpisode(tvshowtitle, year, imdb, tmdb, tvdb, season, episode, watched_percent):
 	try:
-		result = _scrobble('/scrobble/pause', 'episode', imdb, tmdb, tvdb, season, episode, watched_percent)
+		result = _scrobble('/scrobble/pause', 'episode', imdb, tmdb, tvdb, season, episode, _remote_progress(watched_percent))
 		if result is not None and getSetting('scrobble.notify') == 'true':
 			control.notification(message=40657)
 		from datetime import datetime as _dt
@@ -1365,13 +1379,16 @@ def scrobbleReset(imdb, tmdb='', tvdb='', season=None, episode=None, refresh=Fal
 		if not completed and not _remove_playback_progress(ids, season, episode):
 			if refresh: control.notification(title='MDBList', message='Failed to remove MDBList playback progress')
 			return False
-		if completed and not already_watched and (is_episode or season in (None, '', 'None')):
-			result = _post_sync_watched(show_ids=ids, seasons_dict={int(season) if season else 1: [int(episode)]}) if is_episode else _post_sync_watched(movies=[ids])
-			if result is None: return False
 		if completed and (is_episode or season in (None, '', 'None')):
 			# Marking watched does not end the scrobble session opened at playback start;
 			# left open, MDBList later saves it as paused progress (Finish Watching).
+			# Close it first: once the item is watched MDBList ignores pause and stop
+			# ("Item recently marked as watched"), and clear cannot see an active session.
+			# When the player already marked it watched, it closed the session before that.
 			_clear_scrobble_session('episode' if is_episode else 'movie', imdb, tmdb, tvdb, season, episode)
+		if completed and not already_watched and (is_episode or season in (None, '', 'None')):
+			result = _post_sync_watched(show_ids=ids, seasons_dict={int(season) if season else 1: [int(episode)]}) if is_episode else _post_sync_watched(movies=[ids])
+			if result is None: return False
 		if clear_local:
 			if is_episode: mdbsync.delete_bookmark(imdb, tvdb or '', season if season is not None else '', episode, tmdb=tmdb)
 			elif season not in (None, '', 'None'): mdbsync.delete_bookmarks_for_season(imdb, tvdb or '', season)
@@ -1527,6 +1544,24 @@ def find_finished_playback(playback, movies, episodes):
 		if watched and (watched >= paused or paused - watched <= _STALE_PLAYBACK_WINDOW):
 			finished.append(item)
 	return finished
+
+
+def _is_finished(paused_at, watched_at):
+	paused, watched = _utc_seconds(paused_at), _utc_seconds(watched_at)
+	if not paused or not watched: return False
+	return watched >= paused or paused - watched <= _STALE_PLAYBACK_WINDOW
+
+
+def drop_finished_movies(bookmarks, watched_times):
+	"""Bookmarks minus movies already watched (same rule as find_finished_playback).
+	A session left open at the end of a movie is saved by MDBList as paused
+	progress after it expires, so it can reach Finish Watching after the watch."""
+	kept = []
+	for item in bookmarks or []:
+		times = [watched_times.get((k, str(item.get(k) or ''))) for k in ('imdb', 'tmdb') if item.get(k)]
+		watched = max([t for t in times if t] or [''])
+		if not _is_finished(item.get('paused_at'), watched): kept.append(item)
+	return kept
 
 
 def cleanup_finished_playback():

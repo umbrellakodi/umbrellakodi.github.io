@@ -886,6 +886,7 @@ class Movies:
 		try:
 			from resources.lib.database import mdbsync
 			self.list = mdbsync.fetch_bookmarks(imdb='', ret_all=True, ret_type='movies')
+			self.list = mdblist.drop_finished_movies(self.list, mdbsync.get_movie_watched_times())
 			if idx: self.worker()
 			self.list = sorted(self.list, key=lambda k: k['paused_at'], reverse=True)
 			if self.list is None: self.list = []

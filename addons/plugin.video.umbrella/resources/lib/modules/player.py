@@ -365,6 +365,20 @@ class Player(xbmc.Player):
 			log_utils.error()
 			return control.cancelPlayback()
 
+	def _close_mdblist_session(self):
+		# Must run before the watched mark: afterwards MDBList ignores pause/stop for the
+		# item ("recently marked as watched") and the session opened at start or resume
+		# expires into ~79% paused progress, i.e. back into Finish Watching.
+		try:
+			if self.mdblistCredentials and _remote_playback_enabled(getSetting('scrobble.source'), '3', 'mdblist.markwatched'):
+				mdblist._clear_scrobble_session('movie' if self.media_type == 'movie' else 'episode',
+					self.imdb, self.tmdb, self.tvdb, self.season or '', self.episode or '')
+		except: log_utils.error()
+
+	def _mark_episode_watched(self):
+		self._close_mdblist_session()
+		playcount.markEpisodeDuringPlayback(self.imdb, self.tvdb, self.season, self.episode, '5', self.tmdb)
+
 	def addEpisodetoPlaylist(self):
 		try:
 			from resources.lib.menus import seasons, episodes
@@ -764,6 +778,7 @@ class Player(xbmc.Player):
 							homeWindow.setProperty(pname, '5')
 							if self.debuglog:
 								log_utils.log('Sending Movie to be marked as watched. IMDB: %s Title: %s Watch Percentage Used: %s Current Percentage: %s' % (self.imdb, self.title, self.markwatched_percentage, self.getWatchedPercent()), level=log_utils.LOGDEBUG)
+							self._close_mdblist_session()
 							playcount.markMovieDuringPlayback(self.imdb, '5')
 							self.watched_during_playback = True
 					except: pass
@@ -774,7 +789,7 @@ class Player(xbmc.Player):
 							homeWindow.setProperty(pname, '5')
 							if self.debuglog:
 								log_utils.log('Sending Episode to be marked as watched. IMDB: %s TVDB: %s Season: %s Episode: %s Title: %s Watch Percentage Used: %s Current Percentage: %s' % (self.imdb, self.tvdb, self.season, self.episode, self.title, self.markwatched_percentage, self.getWatchedPercent()), level=log_utils.LOGDEBUG)
-							self.watched_update_thread = Thread(target=playcount.markEpisodeDuringPlayback, args=(self.imdb, self.tvdb, self.season, self.episode, '5', self.tmdb))
+							self.watched_update_thread = Thread(target=self._mark_episode_watched)
 							self.watched_update_thread.start()
 							self.watched_during_playback = True
 						if self.enable_playnext and not self.play_next_triggered:
