@@ -78,8 +78,23 @@ class TorBox:
 		return self._GET(self.stats)
 
 	def torrent_info(self, request_id=''):
+		# mylist is cached per user on TorBox's side; without bypass_cache a torrent added
+		# moments ago comes back as 404 ITEM_NOT_FOUND "No torrents found for this user".
 		url = self.explore % request_id
-		return self._GET(url)
+		return self._GET(url, params={'bypass_cache': 'true'})
+
+	def _torrent_files(self, torrent_id, attempts=4, delay=1000):
+		# A freshly added torrent can take a moment to show up with its file list.
+		for attempt in range(attempts):
+			try:
+				info = self.torrent_info(torrent_id)
+				data = info.get('data') if isinstance(info, dict) else None
+				files = data.get('files') if isinstance(data, dict) else None
+				if files: return files
+			except: log_utils.error()
+			if attempt < attempts - 1: control.sleep(delay)
+		log_utils.log('TorBox: no file list for torrent %s after %d attempts' % (torrent_id, attempts), level=log_utils.LOGWARNING)
+		return None
 
 	def delete_torrent(self, request_id=''):
 		data = {'torrent_id': request_id, 'operation': 'delete'}
@@ -163,6 +178,7 @@ class TorBox:
 
 	def resolve_magnet(self, magnet_url, info_hash, season, episode, title, premiered=None):
 		from resources.lib.modules.source_utils import seas_ep_filter, extras_filter
+		torrent_id = None
 		try:
 			file_url, match = None, False
 			extensions = supported_video_extensions()
@@ -173,10 +189,11 @@ class TorBox:
 			torrent = self.add_magnet(magnet_url)
 			if not torrent['success']: return None
 			torrent_id = torrent['data']['torrent_id']
-			torrent_files = self.torrent_info(torrent_id)
+			torrent_files = self._torrent_files(torrent_id)
+			if not torrent_files: raise Exception('no file list returned for torrent %s' % torrent_id)
 			selected_files = [
 				{'link': '%d,%d' % (torrent_id, i['id']), 'filename': i['short_name'], 'size': i['size']}
-				for i in torrent_files['data']['files'] if i['short_name'].lower().endswith(tuple(extensions))
+				for i in torrent_files if i['short_name'].lower().endswith(tuple(extensions))
 			]
 			if not selected_files: return None
 			if season:
@@ -197,15 +214,17 @@ class TorBox:
 			return None
 
 	def display_magnet_pack(self, magnet_url, info_hash):
+		torrent_id = None
 		try:
 			extensions = supported_video_extensions()
 			torrent = self.add_magnet(magnet_url)
 			if not torrent['success']: return None
 			torrent_id = torrent['data']['torrent_id']
-			torrent_files = self.torrent_info(torrent_id)
+			torrent_files = self._torrent_files(torrent_id)
+			if not torrent_files: raise Exception('no file list returned for torrent %s' % torrent_id)
 			torrent_files = [
 				{'link': '%d,%d' % (torrent_id, item['id']), 'filename': item['short_name'], 'size': item['size'] / 1073741824}
-				for item in torrent_files['data']['files'] if item['short_name'].lower().endswith(tuple(extensions))
+				for item in torrent_files if item['short_name'].lower().endswith(tuple(extensions))
 			]
 			#self.delete_torrent(torrent_id)
 			return torrent_files
