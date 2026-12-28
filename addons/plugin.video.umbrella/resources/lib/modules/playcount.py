@@ -138,7 +138,37 @@ def getTVShowIndicators(refresh=False):
 		from resources.lib.modules import log_utils
 		log_utils.error()
 
+# MDBList, ScrobbleSync, Floppy, Scrob and PunchPlay rebuild a show's season counts on
+# every call (timeout=0) so they never lag the local watch database. One menu asks for the
+# same show several times (filtering, then the listing), and each rebuild re-reads large
+# cached TMDb records, so a Progress Shows load spent most of its time on repeats. Results
+# are kept for a short time within this Python process. Marking anything watched or
+# unwatched through this module clears them.
+_SEASON_MEMO = {}
+_SEASON_MEMO_SECONDS = 60
+
+
+def clear_season_indicator_memo():
+	_SEASON_MEMO.clear()
+
+
 def getSeasonIndicators(imdb, tvdb, refresh=False, has_next_episode=False, tmdb_total_aired=None, force_lookup=False, tmdb=''):
+	local = not traktIndicators and not simklIndicators and (mdblistIndicators or customIndicators or floppyIndicators or scrobIndicators or punchplayIndicators)
+	if not local or refresh:
+		return _season_indicators(imdb, tvdb, refresh, has_next_episode, tmdb_total_aired, force_lookup, tmdb)
+	from copy import deepcopy
+	from time import monotonic
+	key = (str(imdb or ''), str(tvdb or ''), str(tmdb or ''), bool(has_next_episode), str(tmdb_total_aired or ''), bool(force_lookup))
+	hit = _SEASON_MEMO.get(key)
+	if hit and monotonic() - hit[0] < _SEASON_MEMO_SECONDS: return deepcopy(hit[1])
+	result = _season_indicators(imdb, tvdb, refresh, has_next_episode, tmdb_total_aired, force_lookup, tmdb)
+	if result:
+		try: _SEASON_MEMO[key] = (monotonic(), deepcopy(result))
+		except Exception: pass # not a plain value: just don't keep it
+	return result
+
+
+def _season_indicators(imdb, tvdb, refresh=False, has_next_episode=False, tmdb_total_aired=None, force_lookup=False, tmdb=''):
 	if tmdb:
 		from resources.lib.modules import episode_mapping, anthology_tracking
 		if episode_mapping.supported(tmdb):
@@ -571,6 +601,7 @@ def markMovieDuringPlayback(imdb, watched):
 		log_utils.error()
 
 def markEpisodeDuringPlayback(imdb, tvdb, season, episode, watched, tmdb=''):
+	clear_season_indicator_memo()
 	if tmdb:
 		from resources.lib.modules import episode_mapping, anthology_tracking
 		if episode_mapping.supported(tmdb):
@@ -684,6 +715,7 @@ def movies(name, imdb, watched):
 		log_utils.error()
 
 def tvshows(tvshowtitle, imdb, tvdb, season, watched, tmdb=''):
+	clear_season_indicator_memo()
 	if tmdb:
 		from resources.lib.modules import episode_mapping, anthology_tracking
 		if episode_mapping.supported(tmdb):
@@ -795,6 +827,7 @@ def seasons(tvshowtitle, imdb, tvdb, season, watched):
 	tvshows(tvshowtitle=tvshowtitle, imdb=imdb, tvdb=tvdb, season=season, watched=watched)
 
 def episodes(name, imdb, tvdb, season, episode, watched, tmdb=''):
+	clear_season_indicator_memo()
 	if tmdb:
 		from resources.lib.modules import episode_mapping, anthology_tracking
 		if episode_mapping.supported(tmdb):
@@ -852,6 +885,7 @@ def episodes(name, imdb, tvdb, season, episode, watched, tmdb=''):
 		log_utils.error()
 
 def tvshowsUpdate(imdb, tvdb):
+	clear_season_indicator_memo()
 	try:
 		if traktCredentials: return
 		if simklCredentials: return

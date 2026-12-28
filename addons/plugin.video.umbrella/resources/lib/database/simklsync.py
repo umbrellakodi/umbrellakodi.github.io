@@ -13,6 +13,7 @@ from sqlite3 import dbapi2 as db
 from resources.lib.modules import cleandate
 from resources.lib.modules.control import existsPath, dataPath, makeFile, simKLSyncFile, setting as getSetting
 from resources.lib.modules import log_utils
+from resources.lib.database import synccache
 
 
 def fetch_bookmarks(imdb, tmdb='', tvdb='', season=None, episode=None, ret_all=None, ret_type='movies'):
@@ -1035,16 +1036,17 @@ def get(function, duration, *args, simkl_id=None, data=None):
 	"""
 	try:
 		key = hash_function(function, args)
-		cache_result = cache_get(key)
+		cache_result = synccache.read_raw(_connect, key) # (stored text, date) or None
 		if cache_result:
-			try: result = literal_eval(cache_result['value'])
+			try: result = synccache.decode_value(cache_result[0])
 			except: result = None
-			if is_cache_valid(cache_result['date'], duration): return result
+			if is_cache_valid(cache_result[1], duration): return result
 		kwargs = {}
 		if simkl_id: kwargs['simkl_id'] = simkl_id
 		# Reuse the batch response without including it in the persistent cache key.
 		if data is not None: kwargs['data'] = data
-		fresh_result = repr(function(*args, **kwargs))
+		fresh = function(*args, **kwargs)
+		fresh_result = repr(fresh)
 
 		if cache_result and (result and len(result) == 1) and fresh_result == '[]': # fix for syncSeason mark unwatched season when it's the last item remaining
 			if isinstance(result[0], str) and result[0].isdigit():
@@ -1064,10 +1066,10 @@ def get(function, duration, *args, simkl_id=None, data=None):
 			else: return None # do not cache_insert() None type, sometimes servers just down momentarily
 		else:
 			if '404:NOT FOUND' in fresh_result:
-				cache_insert(key, None) # cache_insert() "404:NOT FOUND" cases only as None type
+				synccache.write(_connect, key, None) # cache "404:NOT FOUND" cases only as None type
 				return None
-			else: cache_insert(key, fresh_result)
-			return literal_eval(fresh_result)
+			else: synccache.write(_connect, key, fresh)
+			return fresh
 	except:
 		
 		log_utils.error()
@@ -1080,10 +1082,9 @@ def is_cache_valid(cached_time, cache_timeout):
 
 def timeout(function, *args, returnNone=False):
 	try:
-		key = hash_function(function, args)
-		result = cache_get(key)
-		if not result and returnNone: return None
-		else: return int(result['date']) if result else 0
+		stamp = synccache.date(_connect, hash_function(function, args))
+		if stamp is None and returnNone: return None
+		else: return int(stamp) if stamp is not None else 0
 	except:
 		
 		log_utils.error()
@@ -1091,63 +1092,36 @@ def timeout(function, *args, returnNone=False):
 
 def cache_existing(function, *args):
 	try:
-		cache_result = cache_get(hash_function(function, args))
-		if cache_result: return literal_eval(cache_result['value'])
-		else: return None
+		row = synccache.read(_connect, hash_function(function, args))
+		return row[0] if row else None
 	except:
-		
+
 		log_utils.error()
 		return None
+
+def _connect():
+	return get_connection(setRowFactory=True)
 
 def cache_get(key):
-	try:
-		dbcon = get_connection(setRowFactory=True)
-		dbcur = get_connection_cursor(dbcon)
-		ck_table = dbcur.execute('''SELECT * FROM sqlite_master WHERE type='table' AND name='watched';''').fetchone()
-		if not ck_table: return None
-		results = dbcur.execute('''SELECT * FROM watched WHERE key=?''', (key,)).fetchone()
-		return results
+	# Row as older callers expect it: value as repr() text. Storage is in synccache.
+	try: return synccache.legacy_row(_connect, key)
 	except:
-		
+
 		log_utils.error()
 		return None
-	finally:
-		try: dbcur.close()
-		except: pass
-		try: dbcon.close()
-		except: pass
 
 def cache_insert(key, value):
-	try:
-		dbcon = get_connection(setRowFactory=True)
-		dbcur = get_connection_cursor(dbcon)
-		now = int(time())
-		dbcur.execute('''CREATE TABLE IF NOT EXISTS watched (key TEXT, value TEXT, date INTEGER, UNIQUE(key));''')
-		dbcur.execute('''INSERT OR REPLACE INTO watched Values (?, ?, ?)''', (key, value, now))
-		dbcur.connection.commit()
+	# value is repr() text (or None), as callers have always passed it.
+	try: synccache.write_text(_connect, key, value)
 	except:
-		
+
 		log_utils.error()
-	finally:
-		try: dbcur.close()
-		except: pass
-		try: dbcon.close()
-		except: pass
 
 def remove(function, *args):
-	try:
-		key = hash_function(function, args)
-		key_exists = cache_get(key)
-		if key_exists:
-			dbcon = get_connection(setRowFactory=True)
-			dbcur = get_connection_cursor(dbcon)
-			dbcur.execute('''DELETE FROM watched WHERE key=?''', (key,))
-			dbcur.connection.commit()
+	try: synccache.delete(_connect, hash_function(function, args))
 	except:
-		
+
 		log_utils.error()
-	try: dbcur.close() ; dbcon.close()
-	except: pass
 
 def hash_function(function_instance, *args):
 	return get_function_name(function_instance) + generate_md5(args)

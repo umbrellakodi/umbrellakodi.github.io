@@ -74,9 +74,10 @@ def _load(paths):
 			if 'watched' in tables:
 				# Trakt keeps per-movie watched dates in its request cache (episodes only per show).
 				try:
-					import ast
-					for (value,) in dbcon.execute("SELECT value FROM watched WHERE key LIKE '_fetch_watched_movies_dates%'"):
-						for imdb, watched in (ast.literal_eval(value) or {}).items():
+					from resources.lib.database.synccache import decode_value
+					# Rows written by this version carry the 'j:' key prefix (see synccache).
+					for (value,) in dbcon.execute("SELECT value FROM watched WHERE key LIKE '_fetch_watched_movies_dates%' OR key LIKE 'j:_fetch_watched_movies_dates%'"):
+						for imdb, watched in (decode_value(value) or {}).items():
 							_keep_latest(movies, ('imdb', str(imdb)), parse_time(watched))
 				except Exception: pass
 		finally: dbcon.close()

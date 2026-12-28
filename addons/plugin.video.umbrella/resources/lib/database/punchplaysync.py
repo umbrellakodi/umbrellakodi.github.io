@@ -9,6 +9,7 @@ from datetime import datetime
 from time import time
 from resources.lib.modules.control import existsPath, dataPath, makeFile, punchplaySyncFile
 from resources.lib.modules import cleandate
+from resources.lib.database import synccache
 
 def get_connection(setRowFactory=False):
 	if not existsPath(dataPath): makeFile(dataPath)
@@ -370,56 +371,29 @@ def _hash_function(function_instance, args=()):
 	md5 = hashlib.md5(repr(args).encode('utf-8')).hexdigest()
 	return name + md5
 
+def _connect():
+	return get_connection(setRowFactory=True)
+
 def cache_get(key):
-	try:
-		dbcon = get_connection(setRowFactory=True)
-		dbcur = get_connection_cursor(dbcon)
-		ck = dbcur.execute('''SELECT * FROM sqlite_master WHERE type='table' AND name='watched';''').fetchone()
-		if not ck: return None
-		return dbcur.execute('''SELECT * FROM watched WHERE key=?''', (key,)).fetchone()
+	# Row as older callers expect it: value as repr() text. Storage is in synccache.
+	try: return synccache.legacy_row(_connect, key)
 	except:
 		from resources.lib.modules import log_utils
 		log_utils.error()
 		return None
-	finally:
-		try: dbcur.close()
-		except: pass
-		try: dbcon.close()
-		except: pass
 
 def cache_insert(key, value):
-	try:
-		dbcon = get_connection(setRowFactory=True)
-		dbcur = get_connection_cursor(dbcon)
-		now = int(time())
-		dbcur.execute('''CREATE TABLE IF NOT EXISTS watched (key TEXT, value TEXT, date INTEGER, UNIQUE(key));''')
-		dbcur.execute('''INSERT OR REPLACE INTO watched Values (?, ?, ?)''', (key, value, now))
-		dbcur.connection.commit()
+	# value is repr() text (or None), as callers have always passed it.
+	try: synccache.write_text(_connect, key, value)
 	except:
 		from resources.lib.modules import log_utils
 		log_utils.error()
-	finally:
-		try: dbcur.close()
-		except: pass
-		try: dbcon.close()
-		except: pass
 
 def cache_delete(key):
-	try:
-		dbcon = get_connection(setRowFactory=True)
-		dbcur = get_connection_cursor(dbcon)
-		ck = dbcur.execute('''SELECT * FROM sqlite_master WHERE type='table' AND name='watched';''').fetchone()
-		if ck:
-			dbcur.execute('''DELETE FROM watched WHERE key=?''', (key,))
-			dbcur.connection.commit()
+	try: synccache.delete(_connect, key)
 	except:
 		from resources.lib.modules import log_utils
 		log_utils.error()
-	finally:
-		try: dbcur.close()
-		except: pass
-		try: dbcon.close()
-		except: pass
 
 def clear_cache():
 	# Truncates the whole cache table without touching the service-timestamp table —
@@ -443,9 +417,8 @@ def clear_cache():
 
 def cache_existing(function, *args):
 	try:
-		result = cache_get(_hash_function(function, args))
-		if result: return literal_eval(result['value'])
-		return None
+		row = synccache.read(_connect, _hash_function(function, args))
+		return row[0] if row else None
 	except:
 		from resources.lib.modules import log_utils
 		log_utils.error()
@@ -454,14 +427,15 @@ def cache_existing(function, *args):
 def get(function, duration, *args):
 	try:
 		key = _hash_function(function, args)
-		cache_result = cache_get(key)
-		if cache_result and duration != 0:
-			if int(time()) - cache_result['date'] < (duration * 60):
-				return literal_eval(cache_result['value'])
-		fresh_result = repr(function(*args))
-		if fresh_result and fresh_result not in ('None', "''", '[]', '{}'):
-			cache_insert(key, fresh_result)
-		return literal_eval(fresh_result) if fresh_result else None
+		if duration != 0:
+			row = synccache.read_raw(_connect, key)
+			if row and int(time()) - row[1] < (duration * 60):
+				return synccache.decode_value(row[0])
+		fresh = function(*args)
+		if fresh is None: return None
+		if not (type(fresh) in (str, list, dict) and not fresh): # empty results are not cached
+			synccache.write(_connect, key, fresh)
+		return fresh
 	except:
 		from resources.lib.modules import log_utils
 		log_utils.error()
@@ -469,9 +443,8 @@ def get(function, duration, *args):
 
 def timeout(function, *args, returnNone=False):
 	try:
-		key = _hash_function(function, args)
-		cache_result = cache_get(key)
-		if cache_result: return cache_result['date']
+		stamp = synccache.date(_connect, _hash_function(function, args))
+		if stamp is not None: return stamp
 		if returnNone: return None
 		return 0
 	except:

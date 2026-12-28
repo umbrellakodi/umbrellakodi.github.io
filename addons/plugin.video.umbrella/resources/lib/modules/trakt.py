@@ -1769,13 +1769,13 @@ def markEpisodeAsWatched(imdb, tvdb, season, episode):
 		if not isinstance(result, dict):
 			log_utils.log('Trakt markEpisodeAsWatched returned unexpected response type: %s' % type(result).__name__, level=log_utils.LOGWARNING)
 			return False
-		int((result.get('added') or {}).get('episodes') or 0)
+		added = int((result.get('added') or {}).get('episodes') or 0)
 		existing = int((result.get('existing') or {}).get('episodes') or 0)
 		if added == 0 and existing == 0 and tvdb:
 			control.sleep(1000)
 			result = getTraktAsJson('/sync/history', {"shows": [{"seasons": [{"episodes": [{"number": episode}], "number": season}], "ids": {"tvdb": tvdb}}]})
 			if not isinstance(result, dict): return False
-			int((result.get('added') or {}).get('episodes') or 0)
+			added = int((result.get('added') or {}).get('episodes') or 0)
 			existing = int((result.get('existing') or {}).get('episodes') or 0)
 		result = added != 0 or existing != 0
 		if getSetting('debug.level') == '1':

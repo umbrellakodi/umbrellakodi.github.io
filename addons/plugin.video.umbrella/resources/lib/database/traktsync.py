@@ -11,6 +11,7 @@ from time import time
 from datetime import datetime
 from sqlite3 import dbapi2 as db
 from resources.lib.modules import cleandate
+from resources.lib.database import synccache
 from resources.lib.modules.control import existsPath, dataPath, makeFile, traktSyncFile, setting as getSetting
 
 
@@ -266,8 +267,10 @@ def fetch_hidden_progress():
 	return list
 
 def insert_hidden_progress(items, new_sync=True):
-	if not items:
-		return  # Don't wipe existing table if API returned nothing
+	# None means the Trakt request failed: keep the table. An empty list means nothing is
+	# hidden any more, so the table is cleared and the sync time saved like any other result.
+	if items is None:
+		return
 	try:
 		dbcon = get_connection()
 		dbcur = get_connection_cursor(dbcon)
@@ -755,13 +758,14 @@ def get(function, duration, *args, trakt=None):
 	"""
 	try:
 		key = _hash_function(function, args)
-		cache_result = cache_get(key)
+		cache_result = synccache.read_raw(_connect, key) # (stored text, date) or None
 		if cache_result:
-			try: result = literal_eval(cache_result['value'])
+			try: result = synccache.decode_value(cache_result[0])
 			except: result = None
-			if _is_cache_valid(cache_result['date'], duration): return result
-		if trakt: fresh_result = repr(function(*args, trakt=trakt)) # may need a try-except block for server timeouts
-		else: fresh_result = repr(function(*args))
+			if _is_cache_valid(cache_result[1], duration): return result
+		if trakt: fresh = function(*args, trakt=trakt) # may need a try-except block for server timeouts
+		else: fresh = function(*args)
+		fresh_result = repr(fresh)
 
 		if cache_result and (result and len(result) == 1) and fresh_result == '[]': # fix for syncSeason mark unwatched season when it's the last item remaining
 			if result[0].isdigit():
@@ -780,10 +784,10 @@ def get(function, duration, *args, trakt=None):
 			else: return None # do not cache_insert() None type, sometimes servers just down momentarily
 		else:
 			if '404:NOT FOUND' in fresh_result:
-				cache_insert(key, None) # cache_insert() "404:NOT FOUND" cases only as None type
+				synccache.write(_connect, key, None) # cache "404:NOT FOUND" cases only as None type
 				return None
-			else: cache_insert(key, fresh_result)
-			return literal_eval(fresh_result)
+			else: synccache.write(_connect, key, fresh)
+			return fresh
 	except:
 		from resources.lib.modules import log_utils
 		log_utils.error()
@@ -796,10 +800,9 @@ def _is_cache_valid(cached_time, cache_timeout):
 
 def timeout(function, *args, returnNone=False):
 	try:
-		key = _hash_function(function, args)
-		result = cache_get(key)
-		if not result and returnNone: return None
-		else: return int(result['date']) if result else 0
+		stamp = synccache.date(_connect, _hash_function(function, args))
+		if stamp is None and returnNone: return None
+		else: return int(stamp) if stamp is not None else 0
 	except:
 		from resources.lib.modules import log_utils
 		log_utils.error()
@@ -807,64 +810,46 @@ def timeout(function, *args, returnNone=False):
 
 def cache_existing(function, *args):
 	try:
-		cache_result = cache_get(_hash_function(function, args))
-		if cache_result: return literal_eval(cache_result['value'])
-		else: return None
+		row = synccache.read(_connect, _hash_function(function, args))
+		return row[0] if row else None
 	except:
 		from resources.lib.modules import log_utils
 		log_utils.error()
 		return None
+
+def _connect():
+	return get_connection(setRowFactory=True)
 
 def cache_get(key):
-	try:
-		dbcon = get_connection(setRowFactory=True)
-		dbcur = get_connection_cursor(dbcon)
-		ck_table = dbcur.execute('''SELECT * FROM sqlite_master WHERE type='table' AND name='watched';''').fetchone()
-		if not ck_table: return None
-		results = dbcur.execute('''SELECT * FROM watched WHERE key=?''', (key,)).fetchone()
-		return results
+	# Row as older callers expect it: value as repr() text. Storage is in synccache.
+	try: return synccache.legacy_row(_connect, key)
 	except:
 		from resources.lib.modules import log_utils
 		log_utils.error()
 		return None
-	finally:
-		try: dbcur.close()
-		except: pass
-		try: dbcon.close()
-		except: pass
 
 def cache_insert(key, value):
-	try:
-		dbcon = get_connection(setRowFactory=True)
-		dbcur = get_connection_cursor(dbcon)
-		now = int(time())
-		dbcur.execute('''CREATE TABLE IF NOT EXISTS watched (key TEXT, value TEXT, date INTEGER, UNIQUE(key));''')
-		dbcur.execute('''INSERT OR REPLACE INTO watched Values (?, ?, ?)''', (key, value, now))
-		dbcur.connection.commit()
+	# value is repr() text (or None), as callers have always passed it.
+	try: synccache.write_text(_connect, key, value)
 	except:
 		from resources.lib.modules import log_utils
 		log_utils.error()
-	finally:
-		try: dbcur.close()
-		except: pass
-		try: dbcon.close()
-		except: pass
 
 def merge_watched_shows(updated_indicators):
 	"""Merge per-show delta updates into the existing syncTVShows cache blob."""
 	try:
 		from resources.lib.modules.trakt import syncTVShows
 		key = _hash_function(syncTVShows, ())
-		cached = cache_get(key)
+		cached = synccache.read(_connect, key) # (value, date) or None
 		if not cached: return False
-		existing = literal_eval(cached['value'])
+		existing = cached[0]
 		if not existing: return False
 		idx = {e[0].get('trakt', ''): e for e in existing
 			   if isinstance(e, tuple) and len(e) == 3 and e[0].get('trakt', '')}
 		for entry in updated_indicators:
 			tid = entry[0].get('trakt', '')
 			if tid: idx[tid] = entry
-		cache_insert(key, repr(list(idx.values())))
+		synccache.write(_connect, key, list(idx.values()))
 		return True
 	except:
 		from resources.lib.modules import log_utils
@@ -876,12 +861,12 @@ def merge_watched_movies(new_imdb_ids):
 	try:
 		from resources.lib.modules.trakt import syncMovies
 		key = _hash_function(syncMovies, ())
-		cached = cache_get(key)
+		cached = synccache.read(_connect, key) # (value, date) or None
 		if not cached: return False
-		existing = literal_eval(cached['value'])
+		existing = cached[0]
 		if not existing: return False
 		updated = list(set(existing) | set(new_imdb_ids))
-		cache_insert(key, repr(updated))
+		synccache.write(_connect, key, updated)
 		return True
 	except:
 		from resources.lib.modules import log_utils
@@ -890,18 +875,10 @@ def merge_watched_movies(new_imdb_ids):
 
 def remove(function, *args):
 	try:
-		key = _hash_function(function, args)
-		key_exists = cache_get(key)
-		if key_exists:
-			dbcon = get_connection(setRowFactory=True)
-			dbcur = get_connection_cursor(dbcon)
-			dbcur.execute('''DELETE FROM watched WHERE key=?''', (key,))
-			dbcur.connection.commit()
+		synccache.delete(_connect, _hash_function(function, args))
 	except:
 		from resources.lib.modules import log_utils
 		log_utils.error()
-	try: dbcur.close() ; dbcon.close()
-	except: pass
 
 def _hash_function(function_instance, *args):
 	return _get_function_name(function_instance) + _generate_md5(args)

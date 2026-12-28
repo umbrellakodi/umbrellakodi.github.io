@@ -2564,6 +2564,10 @@ class TVshows:
 			if self.list is None: self.list = []
 			if self.list:
 				is_widget = 'plugin' not in control.infoLabel('Container.PluginName')
+				# Only Trakt's own season cache feeds these counts when Trakt is the watch history.
+				# With another provider the re-check below already rebuilds that provider's counts;
+				# refreshing Trakt's cache as well cost one Trakt request per such show on every load.
+				trakt_counts = trakt.getTraktIndicatorsInfo()
 				filtered = []
 				for i in self.list:
 					try:
@@ -2571,7 +2575,7 @@ class TVshows:
 						watched = (getTVShowOverlay(indicators[1] if indicators else None, i.get('imdb', ''), i.get('tvdb', '')) == '5') if indicators else False
 						if watched and i.get('has_next_episode'):
 							watched = False
-							trakt.cachesyncSeasons(i.get('imdb', ''), i.get('tvdb', ''), timeout=0) # refresh cache so counts reflect new episodes
+							if trakt_counts: trakt.cachesyncSeasons(i.get('imdb', ''), i.get('tvdb', ''), timeout=0) # refresh cache so counts reflect new episodes
 							# Re-check local count (no augmentation): if 0 unwatched, has_next_episode is stale; restore watched=True
 							try:
 								re_indicators = getSeasonIndicators(i.get('imdb', ''), i.get('tvdb', ''), tmdb=i.get('tmdb', ''), has_next_episode=True)

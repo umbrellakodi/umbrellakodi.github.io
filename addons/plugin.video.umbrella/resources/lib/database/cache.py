@@ -5,6 +5,7 @@
 
 from ast import literal_eval
 from hashlib import md5
+import json
 from re import sub as re_sub
 from sqlite3 import dbapi2 as db
 from time import time
@@ -23,6 +24,50 @@ _CORRUPT_MARKERS = ('malformed', 'not a database', 'file is encrypted')
 _recovery_lock = threading.Lock()
 _last_recovery = [0.0]
 _RECOVERY_DEBOUNCE = 30 # seconds; many threads hit the same corrupt file at once
+
+# Cached values used to be stored as repr() text and read back with ast.literal_eval,
+# which compiles the text as Python source: a large TMDb record took tens of milliseconds
+# on a Shield, and one Progress Shows load read hundreds of them. Values that survive JSON
+# unchanged are now stored as JSON (decoded in C). They live under a separate key prefix,
+# so an older Umbrella never meets a format it cannot read; an old row is converted the
+# first time it is read, keeping its date, and the old row is removed.
+_JSON_PREFIX = 'json:'
+_KEY_PREFIX = 'j:'
+
+
+def _is_json_safe(obj):
+	"""True if obj comes back from JSON with exactly the same types and values."""
+	t = type(obj)
+	if t is str or t is bool or t is int or obj is None: return True
+	if t is float: return obj == obj and obj not in (float('inf'), float('-inf'))
+	if t is list: return all(_is_json_safe(x) for x in obj)
+	if t is dict: return all(type(k) is str and _is_json_safe(v) for k, v in obj.items())
+	return False # tuples, sets, bytes, subclasses and anything else keep repr()
+
+
+def encode_value(obj):
+	if _is_json_safe(obj): return _JSON_PREFIX + json.dumps(obj, separators=(',', ':'))
+	return repr(obj)
+
+
+def decode_value(raw):
+	if raw is None: return None
+	if raw.startswith(_JSON_PREFIX): return json.loads(raw[len(_JSON_PREFIX):])
+	return literal_eval(raw)
+
+
+def _read_row(key):
+	"""The cache row for key, converting a row written by an older version on first read."""
+	row = cache_get(_KEY_PREFIX + key)
+	if row: return row
+	old = cache_get(key)
+	if not old: return None
+	value = old['value']
+	if value is not None:
+		try: value = encode_value(literal_eval(value))
+		except Exception: return None # unreadable old row: treat as a miss
+	cache_insert(_KEY_PREFIX + key, value, date=old['date'], replaces=key)
+	return {'key': _KEY_PREFIX + key, 'value': value, 'date': old['date']}
 
 
 def _is_corrupt_error(exc):
@@ -88,10 +133,10 @@ def get_coalesced(function, duration, *args):
 		con.execute('CREATE TABLE IF NOT EXISTS result (id INTEGER PRIMARY KEY, completed REAL, value TEXT)')
 		row = con.execute('SELECT completed, value FROM result WHERE id=1').fetchone()
 		if row and row[0] >= started:
-			return literal_eval(row[1])
+			return decode_value(row[1])
 		result = get(function, duration, *args)
 		if result is not None:
-			con.execute('INSERT OR REPLACE INTO result VALUES (1, ?, ?)', (time(), repr(result)))
+			con.execute('INSERT OR REPLACE INTO result VALUES (1, ?, ?)', (time(), encode_value(result)))
 		con.commit()
 		return result
 	finally:
@@ -106,37 +151,34 @@ def get(function, duration, *args):
 	"""
 	try:
 		key = _hash_function(function, args)
-		cache_result = cache_get(key)
+		cache_result = _read_row(key)
 		if cache_result:
-			from resources.lib.modules import log_utils
-			try: result = literal_eval(cache_result['value'])
+			try: result = decode_value(cache_result['value'])
 			except: result = None
 			if _is_cache_valid(cache_result['date'], duration):
 				return result
 
-		fresh_result = repr(function(*args)) # may need a try-except block for server timeouts
+		fresh = function(*args) # may need a try-except block for server timeouts
 
-		if cache_result and (result and len(result) == 1) and fresh_result == '[]': # fix for syncSeason mark unwatched season when it's the last item remaining
+		# The same checks as before, which compared repr() text with '[]', '{}' and 'None'.
+		empty_list = type(fresh) is list and not fresh
+		if cache_result and (result and len(result) == 1) and empty_list: # fix for syncSeason mark unwatched season when it's the last item remaining
 			if isinstance(result[0], str) and result[0].isdigit():
 				remove(function, *args)
 				return []
 
-		invalid = False
-		try: # Sometimes None is returned as a string instead of None type for "fresh_result"
-			if not fresh_result: invalid = True
-			elif fresh_result == 'None' or fresh_result == '' or fresh_result == '[]' or fresh_result == '{}': invalid = True
-			elif len(fresh_result) == 0: invalid = True
-		except: pass
+		invalid = fresh is None or empty_list or (type(fresh) is dict and not fresh)
 
 		if invalid: # If the cache is old, but we didn't get "fresh_result", return the old cache
 			if cache_result: return result
 			else: return None # do not cache_insert() None type, sometimes servers just down momentarily
 		else:
+			fresh_result = encode_value(fresh)
 			if '404:NOT FOUND' in fresh_result:
-				cache_insert(key, None) # cache_insert() "404:NOT FOUND" cases only as None type
+				cache_insert(_KEY_PREFIX + key, None) # cache_insert() "404:NOT FOUND" cases only as None type
 				return None
-			else: cache_insert(key, fresh_result)
-			return literal_eval(fresh_result)
+			else: cache_insert(_KEY_PREFIX + key, fresh_result, replaces=key)
+			return decode_value(fresh_result) # a copy, as literal_eval(repr()) returned before
 	except:
 		from resources.lib.modules import log_utils
 		log_utils.error()
@@ -150,7 +192,7 @@ def _is_cache_valid(cached_time, cache_timeout):
 def timeout(function, *args):
 	try:
 		key = _hash_function(function, args)
-		result = cache_get(key)
+		result = cache_get(_KEY_PREFIX + key) or cache_get(key)
 		return int(result['date']) if result else 0
 	except:
 		from resources.lib.modules import log_utils
@@ -159,8 +201,8 @@ def timeout(function, *args):
 
 def cache_existing(function, *args):
 	try:
-		cache_result = cache_get(_hash_function(function, args))
-		if cache_result: return literal_eval(cache_result['value'])
+		cache_result = _read_row(_hash_function(function, args))
+		if cache_result: return decode_value(cache_result['value'])
 		else: return None
 	except:
 		from resources.lib.modules import log_utils
@@ -189,7 +231,8 @@ def cache_get(key):
 	finally:
 		_close_quietly(dbcur, dbcon)
 
-def cache_insert(key, value, _retry=True):
+def cache_insert(key, value, _retry=True, date=None, replaces=None):
+	# replaces: an older-format key for the same entry, deleted in the same transaction.
 	dbcon = None
 	dbcur = None
 	try:
@@ -197,16 +240,17 @@ def cache_insert(key, value, _retry=True):
 		# plugin invocation holds the database, rather than waiting a minute.
 		dbcon = get_connection(timeout=0.25)
 		dbcur = get_connection_cursor(dbcon)
-		now = int(time())
+		now = int(time()) if date is None else int(date)
 		dbcur.execute('''CREATE TABLE IF NOT EXISTS cache (key TEXT, value TEXT, date INTEGER, UNIQUE(key));''')
 		dbcur.execute('''INSERT OR REPLACE INTO cache Values (?, ?, ?)''', (key, value, now))
+		if replaces: dbcur.execute('''DELETE FROM cache WHERE key=?''', (replaces,))
 		dbcur.connection.commit()
 	except Exception as exc:
 		if _is_corrupt_error(exc):
 			_close_quietly(dbcur, dbcon)
 			dbcur = dbcon = None
 			# Retry once against the fresh file so this result is not lost.
-			if _recover_corrupt_cache(exc) and _retry: cache_insert(key, value, _retry=False)
+			if _recover_corrupt_cache(exc) and _retry: cache_insert(key, value, _retry=False, date=date)
 		elif isinstance(exc, db.OperationalError) and ('locked' in str(exc).lower() or 'busy' in str(exc).lower()):
 			pass # A contended optional write must not flood the log with tracebacks.
 		else:
@@ -220,11 +264,10 @@ def remove(function, *args):
 	dbcur = None
 	try:
 		key = _hash_function(function, args)
-		key_exists = cache_get(key)
-		if key_exists:
+		if cache_get(_KEY_PREFIX + key) or cache_get(key):
 			dbcon = get_connection()
 			dbcur = get_connection_cursor(dbcon)
-			dbcur.execute('''DELETE FROM cache WHERE key=?''', (key,))
+			dbcur.execute('''DELETE FROM cache WHERE key IN (?, ?)''', (_KEY_PREFIX + key, key))
 			dbcur.connection.commit()
 	except Exception as exc:
 		if _is_corrupt_error(exc):
