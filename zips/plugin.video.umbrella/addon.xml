@@ -1,4 +1,4 @@
-<addon id="plugin.video.umbrella" name="Umbrella" provider-name="Umbrella" version="6.8.016">
+<addon id="plugin.video.umbrella" name="Umbrella" provider-name="Umbrella" version="6.8.017">
 	<requires>
 		<import addon="xbmc.python" version="3.0.0" />
 		<import addon="script.module.requests" />
@@ -270,11 +270,10 @@
 			<screenshot>resources/screenshots/screenshot003.jpg</screenshot>
 		</assets>
 		<news>
-[B]Update - v6.8.016 - Dec 28th, 2026[/B]
---[Fix] Marking an episode watched on Trakt no longer shows a failed notification when it worked, and the episode now shows as watched straight away instead of after the next sync.
---[Fix] Un-hiding your last hidden show on Trakt now shows it again in Umbrella. Umbrella also stops downloading the hidden-shows list from Trakt on every sync when nothing is hidden.
---[Change] Menus load faster. Cached data and watched history from every tracking service are now stored in a format that takes much less time to read, in testing was about 4 times faster (18s to 4.5s).
---[Change] Progress Shows no longer works out the same show's watched episodes several times in one load when MDBList, ScrobbleSync, Floppy, Scrob or PunchPlay is your watch history.
+[B]Update - v6.8.017 - Dec 30th, 2026[/B]
+--[Fix] Logs no longer contain debrid tokens, Easynews logins or API keys.
+--[Fix] Trakt and Simkl Unfinished Episodes and Unfinished Movies are no longer empty when one show or movie has no runtime. A single item without a runtime used to hide every other item in the list.
+--[Fix] Episodes that TMDb has no runtime for now use the runtime from Trakt, or else TMDb's runtime for the show, instead of showing none.
 </news>
 	</extension>
 
