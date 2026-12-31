@@ -235,6 +235,7 @@ class Movies:
 					if trakt.getBrowseActivity() > cache.timeout(self.trakt_list, url, self.trakt_user, folderName):
 						self.list = cache.get(self.trakt_list, 0, url, self.trakt_user, folderName)
 					else: self.list = cache.get(self.trakt_list, 720, url, self.trakt_user, folderName)
+					if not isTraktHistory: self._set_trakt_watched_dates()
 				except:
 					self.list = self.trakt_userList(url, create_directory=False)
 				if isTraktHistory and self.list:
@@ -1342,6 +1343,7 @@ class Movies:
 			control.busy()
 			self.list = traktsync.fetch_collection('movies_collection')
 			self.worker()
+			self._set_trakt_watched_dates()
 			self.sort()
 			# self.list = sorted(self.list, key=lambda k: re.sub(r'(^the |^a |^an )', '', k['tvshowtitle'].lower()), reverse=False)
 			control.hide()
@@ -1362,6 +1364,7 @@ class Movies:
 			control.busy()
 			self.list = traktsync.fetch_watch_list('movies_watchlist')
 			self.worker()
+			self._set_trakt_watched_dates(type='movies.watchlist')
 			self.sort(type='movies.watchlist')
 			# self.list = sorted(self.list, key=lambda k: re.sub(r'(^the |^a |^an )', '', k['tvshowtitle'].lower()), reverse=False)
 			control.hide()
@@ -1884,6 +1887,7 @@ class Movies:
 			self.list = traktsync.fetch_collection('movies_collection')
 			useNext = True
 			if create_directory:
+				self._set_trakt_watched_dates()
 				self.sort() # sort before local pagination
 				if getSetting('services.paginate.lists') == 'true' and self.list:
 					if len(self.list) == int(self.page_limit):
@@ -1918,6 +1922,7 @@ class Movies:
 			self.list = traktsync.fetch_watch_list('movies_watchlist')
 			useNext = True
 			if create_directory:
+				self._set_trakt_watched_dates(type='movies.watchlist')
 				self.sort(type='movies.watchlist') # sort before local pagination
 				if getSetting('services.paginate.lists') == 'true' and self.list:
 					if len(self.list) == int(self.page_limit):
@@ -3000,6 +3005,14 @@ class Movies:
 		return self.list
 
 
+	def _set_trakt_watched_dates(self, type='movies'):
+		"""Put Trakt's current watched dates on self.list when it is about to be sorted by
+		Date Watched. The saved list itself holds none, or older ones."""
+		if not self.list or int(getSetting('sort.%s.type' % type) or '0') != 6: return
+		watched_dates = trakt.getWatchedMoviesLastWatchedDates(current=True)
+		if not watched_dates: return
+		for item in self.list: item['lastplayed'] = watched_dates.get(item.get('imdb') or '', '')
+
 	def trakt_userList(self, url, create_directory=True, folderName=''):
 		self.list = []
 		q = dict(parse_qsl(urlsplit(url).query))
@@ -3036,12 +3049,7 @@ class Movies:
 			control.homeWindow.clearProperty('umbrella.trakt.userlist.modified')
 		self.list = cache.get(userList_totalItems, 0 if _force_fresh else self.traktuserlist_hours, url.split('?')[0] + '?extended=full')
 		if not self.list: return
-		if int(getSetting('sort.movies.type') or '0') == 6:
-			watched_dates = trakt.getWatchedMoviesLastWatchedDates()
-			if watched_dates:
-				for item in self.list:
-					if not item.get('lastplayed'):
-						item['lastplayed'] = watched_dates.get(item.get('imdb', ''), '')
+		self._set_trakt_watched_dates()
 		self.sort() # sort before local pagination
 		total_pages = 1
 		useNext = True

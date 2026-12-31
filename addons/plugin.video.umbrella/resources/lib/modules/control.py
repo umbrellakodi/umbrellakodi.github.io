@@ -589,8 +589,11 @@ def trigger_widget_refresh(update_library=True, force=False):
 		except: ended_at = 0
 		settling = 0 <= time.time() - ended_at < 30
 		if player.isPlaying() or player_window_active or playback_cleanup or settling or condVisibility('Container.IsUpdating'):
-			homeWindow.setProperty('umbrella.widget_refresh_pending', 'true')
+			# A user action stays one while it waits: the service runs the pending refresh later.
+			if force and update_library: homeWindow.setProperty('umbrella.widget_refresh_pending', 'force')
+			elif homeWindow.getProperty('umbrella.widget_refresh_pending') != 'force': homeWindow.setProperty('umbrella.widget_refresh_pending', 'true')
 			return
+		if homeWindow.getProperty('umbrella.widget_refresh_pending') == 'force': update_library = force = True
 	except: pass
 	now = time.time()
 	try: last_refresh = float(homeWindow.getProperty('umbrella.widget_refresh_at') or 0)

@@ -447,7 +447,7 @@ def services_syncs():
 					log_utils.log('PunchPlay background sync failed; cached state retained.', 1)
 		# Widget refreshes requested while playback was ending were held back so they
 		# could not race Kodi restoring the directory. Run them once it has settled.
-		if (control.homeWindow.getProperty('umbrella.widget_refresh_pending') == 'true'
+		if (control.homeWindow.getProperty('umbrella.widget_refresh_pending') in ('true', 'force')
 				and not control.condVisibility('Player.HasVideo')):
 			control.trigger_widget_refresh()
 		# Short local checks honor independent intervals and live setting changes.

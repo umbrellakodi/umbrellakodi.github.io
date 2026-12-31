@@ -671,7 +671,7 @@ def watch(content_type, name, imdb=None, tvdb=None, season=None, episode=None, r
 	elif content_type == 'episode': success = markEpisodeAsWatched(imdb, tvdb, season, episode)
 	control.hide()
 	if refresh: control.refresh()
-	control.trigger_widget_refresh()
+	control.trigger_widget_refresh(force=bool(refresh)) # marked by the user: widgets must reload now
 	if season and not episode: name = '%s-Season%s...' % (name, season)
 	if season and episode: name = '%s-S%sxE%02d...' % (name, season, int(episode))
 	if getSetting('services.general.notifications') == 'true':
@@ -691,7 +691,7 @@ def unwatch(content_type, name, imdb=None, tvdb=None, season=None, episode=None,
 	elif content_type == 'episode': success = markEpisodeAsNotWatched(imdb, tvdb, season, episode)
 	control.hide()
 	if refresh: control.refresh()
-	control.trigger_widget_refresh()
+	control.trigger_widget_refresh(force=bool(refresh)) # marked by the user: widgets must reload now
 	if season and not episode: name = '%s-Season%s...' % (name, season)
 	if season and episode: name = '%s-S%sxE%02d...' % (name, season, int(episode))
 	if getSetting('services.general.notifications') == 'true':
@@ -884,6 +884,34 @@ def getShowProgress(imdb, enrich=True):
 		return _complete_progress_totals(progress, imdb) if enrich else progress
 	except: log_utils.error()
 
+def getShowProgressMany(imdbs):
+	"""{imdb: getShowProgress(imdb, enrich=False)} for a listing of many shows.
+
+	Same 15 minute cache and outage rules, but read over one connection, and shows due
+	for a refresh are asked for a few at a time instead of one after another."""
+	try:
+		imdbs = [i for i in dict.fromkeys(imdbs) if i]
+		result = customtraktsync.get_fresh_many(_fetchShowProgress, 15, imdbs)
+		stale = [i for i in imdbs if i not in result]
+		if stale:
+			# The first request goes alone: it renews an expired login or notices an outage
+			# before any others are sent.
+			fetched = {stale[0]: _fetchShowProgress(stale[0])}
+			if len(stale) > 1:
+				from concurrent.futures import ThreadPoolExecutor
+				with ThreadPoolExecutor(max_workers=4) as pool:
+					fetched.update(zip(stale[1:], pool.map(_fetchShowProgress, stale[1:])))
+			result.update(fetched)
+			try: customtraktsync.store_many(_fetchShowProgress, fetched)
+			except: log_utils.error()
+		missing = [i for i in imdbs if not result.get(i)]
+		if missing and _custom_reads_paused(customBaseUrl()):
+			for i in missing: result[i] = customtraktsync.cache_existing(_fetchShowProgress, i)
+		return {i: result.get(i) or None for i in imdbs}
+	except:
+		log_utils.error()
+		return {} # each show is then looked up on its own
+
 def _complete_progress_totals(progress, imdb):
 	"""Use catalog air dates, not the server's possibly stale aired boundary."""
 	try:
@@ -916,7 +944,7 @@ def _complete_progress_totals(progress, imdb):
 			season['_aired_episode_numbers'] = sorted(eligible)
 			season['aired'] = len(eligible)
 			flags = season.get('episodes') or []
-			season['completed'] = (sum(bool(ep.get('completed')) for ep in flags if int(ep.get('number', 0)) in eligible)
+			season['completed'] = (len([1 for ep in flags if int(ep.get('number', 0)) in eligible and ep.get('completed')])
 				if flags else min(int(season.get('completed', 0)), len(eligible)))
 		included = [season for number, season in seasons.items() if number > 0 or getSetting('tv.specials') == 'true']
 		progress['aired'] = sum(int(season.get('aired', 0)) for season in included)
@@ -972,7 +1000,8 @@ def _seasons_from_progress(progress):
 		last = progress.get('last_episode') or {}
 		eligible = episodes
 		if '_aired_episode_numbers' in s:
-			eligible = [e for e in episodes if int(e.get('number', 0)) in s['_aired_episode_numbers']]
+			aired_numbers = set(s['_aired_episode_numbers']) # a list here took seconds on shows with 1000+ episodes
+			eligible = [e for e in episodes if int(e.get('number', 0)) in aired_numbers]
 		elif last.get('season') is not None and int(last['season']) == int(snum) and last.get('number') is not None:
 			eligible = [e for e in episodes if int(e.get('number', 0)) <= int(last['number'])]
 		completed = sum(bool(e.get('completed')) for e in eligible) if episodes else int(s.get('completed', 0))
@@ -999,10 +1028,10 @@ def _local_syncSeasons(imdb, tvdb, tmdb=''):
 				result = _cache.get(_tmdb.TVshows().IdLookup, 96, imdb, tvdb)
 				tmdb_id = str(result.get('id', '')) if result else ''
 			except: pass
-		from resources.lib.modules.progress_identity import group_watched_shows, matches_show
+		from resources.lib.modules.progress_identity import group_watched_shows, matches_show, related_rows
 		from collections import defaultdict
 		by_season = defaultdict(list)
-		for show in group_watched_shows(episodes or []):
+		for show in group_watched_shows(related_rows(episodes or [], imdb, tmdb_id, tvdb)):
 			if matches_show(show, imdb, tmdb_id, tvdb):
 				for s, e in show['watched_set']: by_season[s].append(e)
 		season_counts = {}

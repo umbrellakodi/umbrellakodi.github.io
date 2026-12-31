@@ -237,6 +237,7 @@ class TVshows:
 					if trakt.getBrowseActivity() > cache.timeout(self.trakt_list, url, self.trakt_user, folderName):
 						self.list = cache.get(self.trakt_list, 0, url, self.trakt_user, folderName)
 					else: self.list = cache.get(self.trakt_list, 720, url, self.trakt_user, folderName)
+					self._set_trakt_watched_dates()
 				except: self.list = self.trakt_userList(url, create_directory=False)
 				if idx: self.worker()
 				self.sort()
@@ -566,6 +567,7 @@ class TVshows:
 			control.busy()
 			self.list = traktsync.fetch_collection('shows_collection')
 			self.worker()
+			self._set_trakt_watched_dates()
 			self.sort()
 			# self.list = sorted(self.list, key=lambda k: re.sub(r'(^the |^a |^an )', '', k['tvshowtitle'].lower()), reverse=False)
 			control.hide()
@@ -586,6 +588,7 @@ class TVshows:
 			control.busy()
 			self.list = traktsync.fetch_watch_list('shows_watchlist')
 			self.worker()
+			self._set_trakt_watched_dates(type='shows.watchlist')
 			self.sort(type='shows.watchlist')
 			# self.list = sorted(self.list, key=lambda k: re.sub(r'(^the |^a |^an )', '', k['tvshowtitle'].lower()), reverse=False)
 			control.hide()
@@ -684,7 +687,7 @@ class TVshows:
 			del window
 			if selected_items:
 				scrob.remove_dropped_items(selected_items, 'shows')
-				control.trigger_widget_refresh()
+				control.trigger_widget_refresh(force=True)
 		except:
 			from resources.lib.modules import log_utils
 			log_utils.error()
@@ -705,7 +708,7 @@ class TVshows:
 			del window
 			if selected_items:
 				punchplay.remove_dropped_items(selected_items, 'shows')
-				control.trigger_widget_refresh()
+				control.trigger_widget_refresh(force=True)
 		except:
 			from resources.lib.modules import log_utils
 			log_utils.error()
@@ -1166,6 +1169,7 @@ class TVshows:
 			self.list = traktsync.fetch_collection('shows_collection')
 			useNext = True
 			if create_directory:
+				self._set_trakt_watched_dates()
 				self.sort() # sort before local pagination
 				if getSetting('services.paginate.lists') == 'true' and self.list:
 					if len(self.list) == int(self.page_limit):
@@ -1202,6 +1206,7 @@ class TVshows:
 			self.list = traktsync.fetch_watch_list('shows_watchlist')
 			useNext = True
 			if create_directory:
+				self._set_trakt_watched_dates(type='shows.watchlist')
 				self.sort(type='shows.watchlist') # sort before local pagination
 				if getSetting('services.paginate.lists') == 'true' and self.list:
 					if len(self.list) == int(self.page_limit):
@@ -1352,7 +1357,7 @@ class TVshows:
 			if selected_items:
 				for imdb in selected_items: customtrakt.remove_from_watchlist(imdb=imdb, media_type='tvshow')
 				customtrakt.sync_watch_list(forced=True)
-				control.trigger_widget_refresh()
+				control.trigger_widget_refresh(force=True)
 		except:
 			log_utils.error()
 			control.hide()
@@ -1372,7 +1377,7 @@ class TVshows:
 			if selected_items:
 				for imdb in selected_items: customtrakt.remove_from_collection(imdb=imdb, media_type='tvshow')
 				customtrakt.sync_collection(forced=True)
-				control.trigger_widget_refresh()
+				control.trigger_widget_refresh(force=True)
 		except:
 			log_utils.error()
 			control.hide()
@@ -1392,7 +1397,7 @@ class TVshows:
 			if selected_items:
 				for imdb in selected_items: customtrakt.remove_from_dropped(imdb=imdb, media_type='tvshow')
 				customtrakt.sync_dropped(forced=True)
-				control.trigger_widget_refresh()
+				control.trigger_widget_refresh(force=True)
 		except:
 			log_utils.error()
 			control.hide()
@@ -1822,7 +1827,7 @@ class TVshows:
 					if simkl.remove_item_from_list(imdb=item.get('imdb', ''), tvdb=tvdb, mediatype='Show', listname='plantowatch'):
 						simklsync.delete_plantowatch_items([tvdb], 'shows_plantowatch', 'tvdb')
 				simkl.sync_plantowatch(forced=True)
-				control.trigger_widget_refresh()
+				control.trigger_widget_refresh(force=True)
 		except:
 
 			log_utils.error()
@@ -1846,7 +1851,7 @@ class TVshows:
 					if simkl.remove_item_from_list(imdb=item.get('imdb', ''), tvdb=tvdb, mediatype='Show', listname='hold'):
 						simklsync.delete_hold_items([tvdb], 'shows_hold', 'tvdb')
 				simkl.sync_hold(forced=True)
-				control.trigger_widget_refresh()
+				control.trigger_widget_refresh(force=True)
 		except:
 
 			log_utils.error()
@@ -1870,7 +1875,7 @@ class TVshows:
 					if simkl.remove_item_from_list(imdb=item.get('imdb', ''), tvdb=tvdb, mediatype='Show', listname='dropped'):
 						simklsync.delete_dropped_items([tvdb], 'shows_dropped', 'tvdb')
 				simkl.sync_dropped(forced=True)
-				control.trigger_widget_refresh()
+				control.trigger_widget_refresh(force=True)
 		except:
 
 			log_utils.error()
@@ -1988,6 +1993,14 @@ class TVshows:
 				log_utils.error()
 				return []
 
+	def _set_trakt_watched_dates(self, type='shows'):
+		"""Put Trakt's current watched dates on self.list when it is about to be sorted by
+		Date Watched. The saved list itself holds none, or older ones."""
+		if not self.list or int(getSetting('sort.%s.type' % type) or '0') != 6: return
+		watched_dates = trakt.getWatchedShowsLastWatchedDates(current=True)
+		if not watched_dates: return
+		for item in self.list: item['lastplayed'] = watched_dates.get(item.get('tvdb') or '', '')
+
 	def trakt_userList(self, url, create_directory=True, folderName=''):
 		self.list = []
 		q = dict(parse_qsl(urlsplit(url).query))
@@ -1995,11 +2008,6 @@ class TVshows:
 		def userList_totalItems(url):
 			items = trakt.get_all_pages(url)
 			if not items: return
-			_cached = traktsync.cache_existing(trakt.syncTVShows)
-			if _cached:
-				watchedItems = [{'show': {'ids': e[0]}, 'seasons': []} for e in _cached]
-			else:
-				watchedItems = trakt.watchedShows()
 			for item in items:
 				try:
 					values = {}
@@ -2025,13 +2033,6 @@ class TVshows:
 					values['airtime'] = airs['time']
 					values['airzone'] = airs['timezone']
 					values['mediatype'] = 'tvshows'
-					try:
-						item_list = [item for item in watchedItems if item.get('show').get('title') == show.get('title')]
-					except:
-						item_list = None
-					if item_list:
-						try: values['lastplayed'] = item_list[0].get('last_watched_at') # for by date sorting
-						except: values['lastplayed'] = ''
 					self.list.append(values)
 				except:
 					
@@ -2042,6 +2043,7 @@ class TVshows:
 			control.homeWindow.clearProperty('umbrella.trakt.userlist.modified')
 		self.list = cache.get(userList_totalItems, 0 if _force_fresh else self.traktuserlist_hours, url.split('?')[0] + '?extended=full')
 		if not self.list: return
+		self._set_trakt_watched_dates()
 		self.sort() # sort before local pagination
 		total_pages = 1
 		useNext = True
@@ -3101,7 +3103,7 @@ class TVshows:
 			if selected_items:
 				for tmdb in selected_items: floppy.remove_from_watchlist(tmdb=tmdb, media_type='tv')
 				floppy.sync_watch_list(forced=True)
-				control.trigger_widget_refresh()
+				control.trigger_widget_refresh(force=True)
 		except:
 			log_utils.error()
 			control.hide()
@@ -3120,7 +3122,7 @@ class TVshows:
 			if selected_items:
 				for entry_id in selected_items: floppy.remove_from_collection(entry_id)
 				floppy.sync_collection(forced=True)
-				control.trigger_widget_refresh()
+				control.trigger_widget_refresh(force=True)
 		except:
 			log_utils.error()
 			control.hide()
@@ -3140,7 +3142,7 @@ class TVshows:
 			if selected_items:
 				for tmdb in selected_items: floppy.set_status(tmdb=tmdb, media_type='tv', status=floppy.STATUS_PLANNING)
 				floppy.sync_watch_list(forced=True)
-				control.trigger_widget_refresh()
+				control.trigger_widget_refresh(force=True)
 		except:
 			log_utils.error()
 			control.hide()
@@ -3879,11 +3881,13 @@ class TVshows:
 						'tvshow.clearlogo': clearlogo, 'clearart': clearart, 'tvshow.clearart': clearart, 'landscape': landscape})
 				for k in ('metacache', 'poster2', 'poster3', 'fanart2', 'fanart3', 'banner2', 'banner3', 'trailer'): meta.pop(k, None)
 				meta.update({'poster': poster, 'fanart': fanart, 'banner': banner, 'thumb': thumb, 'icon': icon})
-				sysmeta, sysart = quote_plus(jsdumps(meta)), quote_plus(jsdumps(art))
+				# The full metadata is only needed by urls that open the episodes directly.
+				sysfav = quote_plus(jsdumps({k: meta[k] for k in favourites.FAVOURITE_FIELDS if k in meta}))
+				sysart = quote_plus(jsdumps(art))
 				if flatten > 0:
 					total_seasons = meta.get('total_seasons') or 2
-					if flatten == 2 and total_seasons < 2: url = '%s?action=episodes&tvshowtitle=%s&year=%s&imdb=%s&tmdb=%s&tvdb=%s&meta=%s' % (sysaddon, systitle, year, imdb, tmdb, tvdb, sysmeta)
-					elif flatten == 1: url = '%s?action=episodes&tvshowtitle=%s&year=%s&imdb=%s&tmdb=%s&tvdb=%s&meta=%s' % (sysaddon, systitle, year, imdb, tmdb, tvdb, sysmeta)
+					if flatten == 2 and total_seasons < 2: url = '%s?action=episodes&tvshowtitle=%s&year=%s&imdb=%s&tmdb=%s&tvdb=%s&meta=%s' % (sysaddon, systitle, year, imdb, tmdb, tvdb, quote_plus(jsdumps(meta)))
+					elif flatten == 1: url = '%s?action=episodes&tvshowtitle=%s&year=%s&imdb=%s&tmdb=%s&tvdb=%s&meta=%s' % (sysaddon, systitle, year, imdb, tmdb, tvdb, quote_plus(jsdumps(meta)))
 					else: url = '%s?action=seasons&tvshowtitle=%s&year=%s&imdb=%s&tmdb=%s&tvdb=%s&art=%s' % (sysaddon, systitle, year, imdb, tmdb, tvdb, sysart)
 				else: url = '%s?action=seasons&tvshowtitle=%s&year=%s&imdb=%s&tmdb=%s&tvdb=%s&art=%s' % (sysaddon, systitle, year, imdb, tmdb, tvdb, sysart)
 
@@ -3946,11 +3950,11 @@ class TVshows:
 				cm.append((addToLibrary, 'RunPlugin(%s?action=library_tvshowToLibrary&tvshowtitle=%s&year=%s&imdb=%s&tmdb=%s&tvdb=%s)' % (sysaddon, systitle, year, imdb, tmdb, tvdb)))
 				if favoriteItems:
 					if tmdb in favoriteItems:
-						cm.append((removeFromFavourites, 'RunPlugin(%s?action=remove_favorite&meta=%s&content=%s)' % (sysaddon, sysmeta, 'tvshows')))
+						cm.append((removeFromFavourites, 'RunPlugin(%s?action=remove_favorite&meta=%s&content=%s)' % (sysaddon, sysfav, 'tvshows')))
 					else:
-						cm.append((addToFavourites, 'RunPlugin(%s?action=add_favorite&meta=%s&content=%s)' % (sysaddon, sysmeta, 'tvshows')))
+						cm.append((addToFavourites, 'RunPlugin(%s?action=add_favorite&meta=%s&content=%s)' % (sysaddon, sysfav, 'tvshows')))
 				else:
-					cm.append((addToFavourites, 'RunPlugin(%s?action=add_favorite&meta=%s&content=%s)' % (sysaddon, sysmeta, 'tvshows')))
+					cm.append((addToFavourites, 'RunPlugin(%s?action=add_favorite&meta=%s&content=%s)' % (sysaddon, sysfav, 'tvshows')))
 				if not is_widget and page > 2:
 					cm.append((getLS(40477), 'RunPlugin(%s?action=return_home&folder=%s)' % (sysaddon, 'tvshows')))
 				cm.append(('[COLOR %s]Umbrella Settings[/COLOR]' % self.highlight_color, 'RunPlugin(%s?action=tools_openSettings)' % sysaddon))

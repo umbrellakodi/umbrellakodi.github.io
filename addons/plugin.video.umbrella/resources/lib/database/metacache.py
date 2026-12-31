@@ -7,7 +7,15 @@ from time import time
 from sqlite3 import dbapi2 as db
 from resources.lib.modules.control import existsPath, dataPath, makeFile, metacacheFile
 from resources.lib.modules import trakt, simkl, customtrakt
+from resources.lib.database.cache import encode_value, decode_value, _JSON_PREFIX
 from resources.lib.modules.control import setting as getSetting
+
+
+def _decode_item(raw):
+	# Rows written by older versions hold repr() text. They stay readable and are replaced
+	# with JSON when their metadata is next refreshed, so upgrading needs no migration.
+	if raw.startswith(_JSON_PREFIX): return decode_value(raw)
+	return eval(raw)
 
 
 def fetch(items, lang='en', user=''):
@@ -48,7 +56,7 @@ def fetch(items, lang='en', user=''):
 			if match:
 				update = (abs(t2 - t1) / 3600) >= 720 # 30 days? for airing shows this is to much.
 				if update: continue
-				item = eval(match[5])
+				item = _decode_item(match[5])
 
 				if item['mediatype'] == 'tvshow':
 					status = item['status'].lower()
@@ -129,7 +137,7 @@ def insert(meta):
 		for m in meta:
 			if "user" not in m: m["user"] = ''
 			if "lang" not in m: m["lang"] = 'en'
-			i = repr(m['item'])
+			i = encode_value(m['item']) # JSON, or repr() for values JSON would change
 			try: dbcur.execute('''INSERT OR REPLACE INTO meta Values (?, ?, ?, ?, ?, ?, ?)''', (m.get('imdb', ''), m.get('tmdb', ''), m.get('tvdb', ''), m['lang'], m['user'], i, t))
 			except: pass
 		dbcur.connection.commit()

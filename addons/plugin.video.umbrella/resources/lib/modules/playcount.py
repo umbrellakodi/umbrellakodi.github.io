@@ -3,7 +3,7 @@
 	Umbrella Add-on
 """
 
-from resources.lib.modules.control import setting as getSetting, refresh as containerRefresh, addonInfo, progressDialogBG, monitor, condVisibility, execute
+from resources.lib.modules.control import setting as getSetting, refresh as containerRefresh, trigger_widget_refresh, addonInfo, progressDialogBG, monitor, condVisibility, execute
 from resources.lib.modules import trakt
 from resources.lib.modules import simkl
 from resources.lib.modules import mdblist
@@ -397,6 +397,20 @@ def getSeasonOverlay(indicators, imdb, tvdb, season): # tvdb no longer used
 		log_utils.error()
 		return '4'
 
+def listing_custom_progress(items, unaired=True):
+	"""The custom_progress snapshot for getEpisodeOverlay(), filled up front for a listing of
+	several shows. unaired=False: rows not aired yet are not going to be shown."""
+	if not customIndicators: return {}
+	try:
+		from resources.lib.modules import episode_mapping
+		imdbs = {i['imdb'] for i in items if i.get('imdb') and (unaired or i.get('unaired') != 'true')
+				and not episode_mapping.supported(i.get('tmdb'))}
+		return customtrakt.getShowProgressMany(sorted(imdbs)) if len(imdbs) > 1 else {}
+	except:
+		from resources.lib.modules import log_utils
+		log_utils.error()
+		return {}
+
 def getEpisodeOverlay(indicators, imdb, tvdb, season, episode, tmdb='', custom_progress=None):
 	if tmdb:
 		from resources.lib.modules import episode_mapping, anthology_tracking
@@ -661,6 +675,15 @@ def markEpisodeDuringPlayback(imdb, tvdb, season, episode, watched, tmdb=''):
 		from resources.lib.modules import log_utils
 		log_utils.error()
 
+def _reload_widgets(service):
+	"""After the user marked something: a mark sent to one service already reloaded the widgets.
+	Local history did not, and additional services were still being updated at that point."""
+	services = {'1': ('trakt', traktCredentials), '2': ('simkl', simklCredentials), '3': ('mdblist', mdblistCredentials),
+		'4': ('custom', customCredentials), '5': ('floppy', floppyCredentials), '6': ('scrob', scrobCredentials), '7': ('punchplay', punchplayCredentials)}
+	local = not (service in services and services[service][1])
+	if local or any(number != service and authorized and getSetting(name + '.markwatched') == 'true' for number, (name, authorized) in services.items()):
+		trigger_widget_refresh(force=True)
+
 def movies(name, imdb, watched):
 	try:
 		watch_history_service = getSetting('indicators.alt')
@@ -710,6 +733,7 @@ def movies(name, imdb, watched):
 		if watch_history_service != '7' and getSetting('punchplay.markwatched') == 'true' and punchplayCredentials:
 			if int(watched) == 5: punchplay.watch(content_type='movie', name=name, imdb=imdb, refresh=False)
 			else: punchplay.unwatch(content_type='movie', name=name, imdb=imdb, refresh=False)
+		_reload_widgets(watch_history_service)
 	except:
 		from resources.lib.modules import log_utils
 		log_utils.error()
@@ -786,6 +810,7 @@ def tvshows(tvshowtitle, imdb, tvdb, season, watched, tmdb=''):
 		if watch_history_service != '7' and getSetting('punchplay.markwatched') == 'true' and punchplayCredentials:
 			if int(watched) == 5: punchplay.watch(content_type=content_type, name=tvshowtitle, imdb=imdb, tvdb=tvdb, season=season, refresh=False)
 			else: punchplay.unwatch(content_type=content_type, name=tvshowtitle, imdb=imdb, tvdb=tvdb, season=season, refresh=False)
+		_reload_widgets(watch_history_service)
 		if watch_history_service != '0' and not (traktCredentials or simklCredentials or mdblistCredentials or customCredentials or floppyCredentials or scrobCredentials or punchplayCredentials):
 			from metahandler import metahandlers
 			from resources.lib.menus import episodes
@@ -880,6 +905,7 @@ def episodes(name, imdb, tvdb, season, episode, watched, tmdb=''):
 		if watch_history_service != '7' and getSetting('punchplay.markwatched') == 'true' and punchplayCredentials:
 			if int(watched) == 5: punchplay.watch(content_type='episode', name=name, imdb=imdb, tvdb=tvdb, season=season, episode=episode, refresh=False)
 			else: punchplay.unwatch(content_type='episode', name=name, imdb=imdb, tvdb=tvdb, season=season, episode=episode, refresh=False)
+		_reload_widgets(watch_history_service)
 	except:
 		from resources.lib.modules import log_utils
 		log_utils.error()

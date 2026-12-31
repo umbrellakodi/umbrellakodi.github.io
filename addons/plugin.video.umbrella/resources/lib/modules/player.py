@@ -2008,7 +2008,10 @@ class Subtitles:
 
 
 class Bookmarks:
-	def __init__(self):
+	def __init__(self, listing=False):
+		"""listing=True: one instance answers every row of a directory. The saved resume points
+		are read once, and only rows that may have one are looked up in full."""
+		self._saved_points = {} if listing else None
 		self.debuglog = control.setting('debug.enabled') == 'true' and control.setting('debug.level') == '1'
 		self.traktCredentials = trakt.getTraktCredentialsInfo()
 		self.simklCredentials = simkl.getSimKLCredentialsInfo()
@@ -2018,6 +2021,40 @@ class Bookmarks:
 		self.scrobCredentials = scrob.getScrobCredentialsInfo()
 		self.punchplayCredentials = punchplay.getPunchPlayCredentialsInfo()
 		self.custom_rewatch = False
+
+	def _nothing_saved(self, resume_source, name, imdb, tmdb, tvdb, season, episode):
+		"""True only if this row certainly has no saved resume point."""
+		try:
+			provider = {'1': (self.traktCredentials, control.traktSyncFile), '2': (self.simklCredentials, control.simKLSyncFile),
+				'3': (self.mdblistCredentials, control.mdbSyncFile), '4': (self.customCredentials, control.customTraktSyncFile),
+				'5': (self.floppyCredentials, control.floppySyncFile)}.get(resume_source)
+			if (resume_source == '6' and self.scrobCredentials) or (resume_source == '7' and self.punchplayCredentials):
+				return False # these can ask the server
+			local = not (provider and provider[0])
+			if 'points' not in self._saved_points:
+				self._saved_points['points'] = None # not readable: look every row up
+				dbcon = database.connect(control.bookmarksFile if local else provider[1], timeout=60)
+				try:
+					if local: points = {row[0] for row in dbcon.execute('SELECT Name FROM bookmark')}
+					else:
+						points = {}
+						for row in dbcon.execute('SELECT imdb, tmdb, tvdb, season, episode FROM bookmarks'):
+							ids = {str(value) for value in row[:3]}
+							points.setdefault(None, set()).update(ids)
+							points.setdefault((str(row[3]), str(row[4])), set()).update(ids)
+				finally: dbcon.close()
+				self._saved_points['points'] = points
+			points = self._saved_points['points']
+			if points is None: return False
+			if local: return name not in points
+			if episode:
+				from resources.lib.modules import episode_mapping
+				if not int(season) or episode_mapping.supported(tmdb): return False # stored under other numbers
+				ids = points.get((str(season), str(episode)), ())
+			else: ids = points.get(None, ())
+			return not any(str(value) in ids for value in (imdb, tmdb, tvdb))
+		except Exception: return False
+
 	@staticmethod
 	def _runtime_seconds(runtime):
 		"""Runtime in seconds as a float, or None when it is missing or not a number.
@@ -2056,6 +2093,7 @@ class Bookmarks:
 		if getSetting('bookmarks') != 'true': return offset
 		runtime_s = self._runtime_seconds(runtime)
 		resume_source = getSetting('scrobble.source')
+		if ck and self._saved_points is not None and self._nothing_saved(resume_source, name, imdb, tmdb, tvdb, season, episode): return offset
 		if self.traktCredentials and resume_source == '1':
 			scrobbble = 'Trakt Resume Point'
 			try:

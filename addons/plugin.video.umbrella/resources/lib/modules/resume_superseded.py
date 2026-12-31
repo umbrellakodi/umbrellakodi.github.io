@@ -9,6 +9,7 @@ while the stale pause stays on another and keeps showing in Finish Watching.
 import calendar
 import re
 import sqlite3
+import threading
 import time
 
 # Watched dates are often rounded to the minute, so a pause written at the same stop as the
@@ -16,6 +17,12 @@ import time
 TOLERANCE_SECONDS = 60
 _CACHE_SECONDS = 60
 _cache = {'at': 0, 'paths': None, 'data': None}
+# Reading every service's whole history takes seconds on a TV box, so a list with a few resume
+# points looks up just those titles. Past this many, one full read is the cheaper way.
+_MAX_LOOKUPS = 10
+_lookups = {'at': 0, 'count': 0, 'found': {}}
+_load_lock = threading.Lock()
+_TRAKT_DATES_SQL = "SELECT value FROM watched WHERE key LIKE '_fetch_watched_movies_dates%' OR key LIKE 'j:_fetch_watched_movies_dates%'"
 _TS = re.compile(r'(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?\s*(Z|[+-]\d{2}:?\d{2})?$')
 
 
@@ -76,7 +83,7 @@ def _load(paths):
 				try:
 					from resources.lib.database.synccache import decode_value
 					# Rows written by this version carry the 'j:' key prefix (see synccache).
-					for (value,) in dbcon.execute("SELECT value FROM watched WHERE key LIKE '_fetch_watched_movies_dates%' OR key LIKE 'j:_fetch_watched_movies_dates%'"):
+					for (value,) in dbcon.execute(_TRAKT_DATES_SQL):
 						for imdb, watched in (decode_value(value) or {}).items():
 							_keep_latest(movies, ('imdb', str(imdb)), parse_time(watched))
 				except Exception: pass
@@ -84,12 +91,60 @@ def _load(paths):
 	return movies, episodes
 
 
-def _watched(paths=None):
-	now = time.time()
-	paths = paths if paths is not None else _sync_paths()
-	if _cache['data'] is None or _cache['paths'] != paths or now - _cache['at'] > _CACHE_SECONDS:
-		_cache.update(at=now, paths=paths, data=_load(paths))
+def _loaded(paths):
+	"""The full history if it was read for these paths moments ago, else None."""
+	if _cache['data'] is None or _cache['paths'] != paths or time.time() - _cache['at'] > _CACHE_SECONDS: return None
 	return _cache['data']
+
+
+def _watched(paths=None):
+	paths = paths if paths is not None else _sync_paths()
+	with _load_lock: # list items are built in threads: read the history once, not once each
+		data = _loaded(paths)
+		if data is None:
+			data = _load(paths)
+			_cache.update(at=time.time(), paths=paths, data=data)
+		return data
+
+
+def _may_look_up():
+	now = time.time()
+	if now - _lookups['at'] > _CACHE_SECONDS: _lookups.update(at=now, count=0, found={})
+	_lookups['count'] += 1
+	return _lookups['count'] <= _MAX_LOOKUPS
+
+
+def _look_up(paths, imdb, tmdb, tvdb, season, episode):
+	"""What the full history would give for one movie (episode None) or episode."""
+	if episode is None: ids, where, extra = (('imdb', imdb), ('tmdb', tmdb)), '', []
+	else:
+		ids = (('show_imdb', imdb), ('show_tmdb', tmdb), ('show_tvdb', tvdb))
+		where, extra = ' AND CAST(season AS INTEGER)=? AND CAST(episode AS INTEGER)=?', [season, episode]
+	ids = [(col, str(val)) for col, val in ids if val]
+	if not ids: return None
+	# CAST: the services do not all store ids and numbers as the same type.
+	where = '(%s)%s' % (' OR '.join('CAST(%s AS TEXT)=?' % col for col, _ in ids), where)
+	args = [val for _, val in ids] + extra
+	stamps = []
+	for path in paths:
+		try: dbcon = sqlite3.connect('file:%s?mode=ro' % path, uri=True, timeout=5)
+		except Exception: continue
+		try:
+			tables = {row[0] for row in dbcon.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+			for table in tables:
+				if episode is None: wanted = table.endswith('_watched_movies') or table == 'movies_history'
+				else: wanted = table.endswith('_watched_episodes')
+				if not wanted: continue
+				try: stamps += [parse_time(row[0]) for row in dbcon.execute('SELECT last_watched_at FROM %s WHERE %s' % (table, where), args)]
+				except Exception: pass
+			if episode is None and imdb and 'watched' in tables:
+				try:
+					from resources.lib.database.synccache import decode_value
+					for (value,) in dbcon.execute(_TRAKT_DATES_SQL):
+						stamps.append(parse_time((decode_value(value) or {}).get(str(imdb))))
+				except Exception: pass
+		finally: dbcon.close()
+	return max((s for s in stamps if s), default=None)
 
 
 def _episode_number(value):
@@ -99,13 +154,24 @@ def _episode_number(value):
 
 def watched_at(imdb='', tmdb='', tvdb='', season=None, episode=None, paths=None):
 	"""Latest watched time (epoch seconds) of this movie or episode across all services."""
-	movies, episodes = _watched(paths)
+	paths = paths if paths is not None else _sync_paths()
 	season, episode = _episode_number(season), _episode_number(episode)
+	if episode is not None and season is None: return None
+	data = _loaded(paths)
+	if data is None:
+		# Unfinished lists ask twice per title: to filter the list, then to show its progress.
+		key = (tuple(paths), str(imdb), str(tmdb), str(tvdb), season, episode)
+		if key in _lookups['found'] and time.time() - _lookups['at'] <= _CACHE_SECONDS: return _lookups['found'][key]
+		if _may_look_up():
+			found = _lookups['found']
+			found[key] = stamp = _look_up(paths, imdb, tmdb, tvdb, season, episode)
+			return stamp
+	movies, episodes = data or _watched(paths)
 	stamps = []
-	if episode is not None and season is not None:
+	if episode is not None:
 		for kind, ident in (('imdb', imdb), ('tmdb', tmdb), ('tvdb', tvdb)):
 			if ident: stamps.append(episodes.get((kind, str(ident), season, episode)))
-	elif episode is None:
+	else:
 		for kind, ident in (('imdb', imdb), ('tmdb', tmdb)):
 			if ident: stamps.append(movies.get((kind, str(ident))))
 	stamps = [s for s in stamps if s]
@@ -125,6 +191,7 @@ def superseded(paused_at, imdb='', tmdb='', tvdb='', season=None, episode=None, 
 def drop_superseded(items, paths=None):
 	"""Finish Watching rows minus those watched after their pause."""
 	try:
+		if sum(1 for i in items or [] if isinstance(i, dict) and i.get('paused_at')) > _MAX_LOOKUPS: _watched(paths)
 		return [i for i in items or [] if not (isinstance(i, dict) and superseded(i.get('paused_at'), i.get('imdb', ''),
 			i.get('tmdb', ''), i.get('tvdb', ''), i.get('season') if i.get('episode') not in (None, '', 0, '0') else None,
 			i.get('episode') if i.get('episode') not in (None, '', 0, '0') else None, paths))]

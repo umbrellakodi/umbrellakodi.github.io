@@ -11,6 +11,27 @@ def matches_show(ids, imdb='', tmdb='', tvdb=''):
     return any(value and value == actual[field] for field, value in wanted.items())
 
 
+def related_rows(episodes, imdb='', tmdb='', tvdb=''):
+    """The rows that can affect how group_watched_shows() groups one show, in order.
+
+    Follows shared IDs until nothing new turns up, so partial and ambiguous IDs
+    resolve exactly as they would with the whole watched history.
+    """
+    def ids(row):
+        return {(kind, str(value)) for kind, value in zip(('imdb', 'tmdb', 'tvdb'), row)
+                if value not in (None, '', 'None', '0', 0)}
+
+    episodes = list(episodes)
+    pending = {key: ids(key) for key in {tuple(row[:3]) for row in episodes}}
+    known, keep, found = ids((imdb, tmdb, tvdb)), set(), True
+    while found:
+        found = [key for key, values in pending.items() if values & known]
+        for key in found:
+            known |= pending.pop(key)
+        keep.update(found)
+    return [row for row in episodes if tuple(row[:3]) in keep]
+
+
 def group_watched_shows(episodes, watched_shows=()):
     def clean(value):
         return '' if value in (None, '', 'None', '0', 0) else str(value)

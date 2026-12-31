@@ -679,7 +679,7 @@ def watch(content_type, name, imdb=None, tvdb=None, season=None, episode=None, r
 	else: success = False
 	control.hide()
 	if refresh: control.refresh()
-	control.trigger_widget_refresh()
+	control.trigger_widget_refresh(force=bool(refresh)) # marked by the user: widgets must reload now
 	if season and not episode: name = '%s-Season%s...' % (name, season)
 	if season and episode: name = '%s-S%sxE%02d...' % (name, season, int(episode))
 	if getSetting('services.general.notifications') == 'true':
@@ -709,7 +709,7 @@ def unwatch(content_type, name, imdb=None, tvdb=None, season=None, episode=None,
 	else: success = False
 	control.hide()
 	if refresh: control.refresh()
-	control.trigger_widget_refresh()
+	control.trigger_widget_refresh(force=bool(refresh)) # marked by the user: widgets must reload now
 	if season and not episode: name = '%s-Season%s...' % (name, season)
 	if season and episode: name = '%s-S%sxE%02d...' % (name, season, int(episode))
 	if getSetting('services.general.notifications') == 'true':
@@ -1081,8 +1081,9 @@ def _get_browse_activities(token, client_id, account):
 		return None
 
 
-def getBrowseActivity(fresh=False):
-	"""Menu-only reuse; sync helpers and direct API calls remain authoritative."""
+def getBrowseActivity(fresh=False, read=None):
+	"""Menu-only reuse; sync helpers and direct API calls remain authoritative.
+	read: takes the activities and returns the time wanted (default: the newest of all)."""
 	from resources.lib.modules import trakt_activities
 	if not getTraktCredentialsInfo(): return 0
 	token = control.homeWindow.getProperty(_TRAKT_TOKEN_PROP) or getSetting('trakt.user.token')
@@ -1090,7 +1091,7 @@ def getBrowseActivity(fresh=False):
 	account = jsdumps([getSetting('trakt.user.name').strip(), token, client_id])
 	fresh = fresh or trakt_activities.is_visible_reload()
 	activities = trakt_activities.get(lambda: _get_browse_activities(token, client_id, account), account, fresh=fresh)
-	return getActivity(activities) if activities else 0
+	return (read or getActivity)(activities) if activities else 0
 
 
 def getActivity(activities=None):
@@ -1342,11 +1343,20 @@ def _fetch_watched_movies_dates():
 	if not items: return {}
 	return {str(i['movie']['ids']['imdb']): i.get('last_watched_at', '') for i in items if i.get('movie', {}).get('ids', {}).get('imdb')}
 
-def getWatchedMoviesLastWatchedDates():
+def _watched_dates(function, read_activity, current):
+	"""The dates function() returns, saved for 60 hours. current=True also fetches them
+	again as soon as Trakt reports something watched after they were saved."""
+	hours = 60
+	if current:
+		saved_at = traktsync.timeout(function)
+		if saved_at and (getBrowseActivity(read=read_activity) or 0) >= saved_at: hours = 0
+	return traktsync.get(function, hours) or {}
+
+def getWatchedMoviesLastWatchedDates(current=False):
 	"""Returns {imdb_id: last_watched_at} for all watched movies. Used to populate lastplayed for sort-by-date-watched on user lists."""
 	try:
 		if not getTraktCredentialsInfo(): return {}
-		return traktsync.get(_fetch_watched_movies_dates, 60) or {}
+		return _watched_dates(_fetch_watched_movies_dates, getMoviesWatchedActivity, current)
 	except:
 		log_utils.error()
 		return {}
@@ -1356,11 +1366,11 @@ def _fetch_watched_shows_dates():
 	if not items: return {}
 	return {str(i['show']['ids']['tvdb']): i.get('last_watched_at', '') for i in items if i.get('show', {}).get('ids', {}).get('tvdb')}
 
-def getWatchedShowsLastWatchedDates():
+def getWatchedShowsLastWatchedDates(current=False):
 	"""Returns {tvdb_id: last_watched_at} for all watched shows. Used to populate lastplayed for sort-by-date-watched on user lists."""
 	try:
 		if not getTraktCredentialsInfo(): return {}
-		return traktsync.get(_fetch_watched_shows_dates, 60) or {}
+		return _watched_dates(_fetch_watched_shows_dates, getEpisodesWatchedActivity, current)
 	except:
 		log_utils.error()
 		return {}

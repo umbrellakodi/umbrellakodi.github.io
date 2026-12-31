@@ -3,12 +3,16 @@
 	Umbrella Add-on
 """
 
-from ast import literal_eval
 from hashlib import md5
 from re import sub as re_sub
 from time import time
 from sqlite3 import dbapi2 as db
 from resources.lib.modules.control import existsPath, dataPath, makeFile, fanarttvCacheFile
+from resources.lib.database.cache import encode_value, decode_value, _KEY_PREFIX
+
+# New results are stored as JSON, which decodes far faster than repr() text. They have a
+# key prefix of their own so an older Umbrella never meets a format it cannot read. Rows from
+# older versions stay readable and are replaced when they expire.
 
 
 def get(function, duration, *args):
@@ -21,30 +25,26 @@ def get(function, duration, *args):
 		key = _hash_function(function, args)
 		cache_result = cache_get(key)
 		if cache_result:
-			try: result = literal_eval(cache_result['value'])
+			try: result = decode_value(cache_result['value'])
 			except: result = None
 			if _is_cache_valid(cache_result['date'], duration):
 				return result
 
-		fresh_result = repr(function(*args)) # may need a try-except block for server timeouts
+		fresh = function(*args) # may need a try-except block for server timeouts
 
-		invalid = False
-		try:  # repr() returns None as a string instead of None type for "fresh_result" as well as below converted strings
-			if not fresh_result: invalid = True
-			elif fresh_result == 'None' or fresh_result == '' or fresh_result == '[]' or fresh_result == '{}': invalid = True
-			elif len(fresh_result) == 0: invalid = True
-		except: pass
+		invalid = fresh is None or (type(fresh) in (list, dict) and not fresh)
 
 		if invalid: # If the cache is old, but we didn't get "fresh_result", return the old cache
 			if cache_result: return result
 			else: return None # do not cache_insert() None type, sometimes servers down momentarily
 		else:
+			fresh_result = encode_value(fresh)
 			args = str(args)
 			if '404:NOT FOUND' in fresh_result:
 				cache_insert(key, args, None) # cache_insert() "404:NOT FOUND" cases only as None type to avoid repeated requests
 				return None
 			else: cache_insert(key, args, fresh_result)
-			return literal_eval(fresh_result)
+			return decode_value(fresh_result) # a copy, as before
 	except:
 		from resources.lib.modules import log_utils
 		log_utils.error()
@@ -56,7 +56,8 @@ def cache_get(key):
 		dbcur = get_connection_cursor(dbcon)
 		ck_table = dbcur.execute('''SELECT * FROM sqlite_master WHERE type='table' AND name='cache';''').fetchone()
 		if not ck_table: return None
-		results = dbcur.execute('''SELECT * FROM cache WHERE key=?''', (key,)).fetchone()
+		# Both keys exist only if an older Umbrella ran after this one: the newest row wins.
+		results = dbcur.execute('''SELECT * FROM cache WHERE key IN (?, ?) ORDER BY date DESC, length(key) LIMIT 1''', (key, _KEY_PREFIX + key)).fetchone()
 		return results
 	except:
 		from resources.lib.modules import log_utils
@@ -74,7 +75,8 @@ def cache_insert(key, args, value):
 		dbcur = get_connection_cursor(dbcon)
 		now = int(time())
 		dbcur.execute('''CREATE TABLE IF NOT EXISTS cache (key TEXT, args TEXT, value TEXT, date INTEGER, UNIQUE(key));''')
-		dbcur.execute('''INSERT OR REPLACE INTO cache Values (?, ?, ?, ?)''', (key, args, value, now))
+		dbcur.execute('''INSERT OR REPLACE INTO cache Values (?, ?, ?, ?)''', (_KEY_PREFIX + key, args, value, now))
+		dbcur.execute('''DELETE FROM cache WHERE key=?''', (key,))
 		dbcur.connection.commit()
 	except:
 		from resources.lib.modules import log_utils
@@ -92,7 +94,7 @@ def remove(function, *args):
 		if key_exists:
 			dbcon = get_connection()
 			dbcur = get_connection_cursor(dbcon)
-			dbcur.execute('''DELETE FROM cache WHERE key=?''', (key,))
+			dbcur.execute('''DELETE FROM cache WHERE key IN (?, ?)''', (key, _KEY_PREFIX + key))
 			dbcur.connection.commit()
 	except:
 		from resources.lib.modules import log_utils

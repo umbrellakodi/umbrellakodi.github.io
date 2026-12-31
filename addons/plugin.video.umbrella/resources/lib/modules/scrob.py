@@ -697,7 +697,7 @@ def watch(content_type, name, imdb=None, tvdb=None, season=None, episode=None, r
 	elif content_type == 'episode': success = markEpisodeAsWatched(imdb, tvdb, season, episode)
 	control.hide()
 	if refresh: control.refresh()
-	control.trigger_widget_refresh()
+	control.trigger_widget_refresh(force=bool(refresh)) # marked by the user: widgets must reload now
 	if season and not episode: name = '%s-Season%s...' % (name, season)
 	if season and episode: name = '%s-S%sxE%02d...' % (name, season, int(episode))
 	if getSetting('services.general.notifications') == 'true':
@@ -719,7 +719,7 @@ def unwatch(content_type, name, imdb=None, tvdb=None, season=None, episode=None,
 		elif content_type == 'episode': success = markEpisodeAsNotWatched(imdb, tvdb, season, episode)
 	control.hide()
 	if refresh: control.refresh()
-	control.trigger_widget_refresh()
+	control.trigger_widget_refresh(force=bool(refresh)) # marked by the user: widgets must reload now
 	if season and not episode: name = '%s-Season%s...' % (name, season)
 	if season and episode: name = '%s-S%sxE%02d...' % (name, season, int(episode))
 	if not has_write:

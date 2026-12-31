@@ -708,6 +708,17 @@ def unwatch(content_type, name, imdb=None, tvdb=None, season=None, episode=None,
     return _watch(content_type, name, imdb, tvdb, season, episode, refresh, True)
 
 
+def _reload_lists(refresh):
+    """After the user changed something: reload the open Umbrella list and the home widgets."""
+    is_widget = 'plugin' not in control.infoLabel('Container.PluginName')
+    control.trigger_widget_refresh(update_library=is_widget, force=True)
+    if refresh and not is_widget:
+        control.refresh()
+        # Kodi can empty or double this list if the home widgets reload at the same time,
+        # so leave that to the service, which does it once the list has settled.
+        control.homeWindow.setProperty('umbrella.widget_refresh_pending', 'force')
+
+
 def _watch(content_type, name, imdb, tvdb, season, episode, refresh, remove, tmdb=None):
     try:
         if content_type == 'movie':
@@ -716,10 +727,7 @@ def _watch(content_type, name, imdb, tvdb, season, episode, refresh, remove, tmd
             _history_write('episode', imdb=imdb, tmdb=tmdb, tvdb=tvdb, season=season, episode=episode, remove=remove)
         else:
             _season_watch(imdb, tvdb, season if content_type == 'season' else None, remove, tmdb)
-        is_widget = 'plugin' not in control.infoLabel('Container.PluginName')
-        control.trigger_widget_refresh(update_library=is_widget, force=True)
-        if refresh and not is_widget:
-            control.refresh()
+        _reload_lists(refresh)
         _notify('%s marked as %s on PunchPlay' % (name, 'unwatched' if remove else 'watched'))
         return True
     except (PunchPlayError, ValueError, TypeError) as exc:
@@ -1018,10 +1026,7 @@ def _finish_list_action(list_id, refresh):
     except (PunchPlayError, ValueError, TypeError, KeyError) as exc:
         _notify('List saved on PunchPlay, but the local list refresh failed: %s' % exc)
         return
-    is_widget = 'plugin' not in control.infoLabel('Container.PluginName')
-    control.trigger_widget_refresh(update_library=is_widget, force=True)
-    if refresh and not is_widget:
-        control.refresh()
+    _reload_lists(refresh)
 
 
 def _normal_item(i):
@@ -1349,10 +1354,7 @@ def manager(name, imdb=None, tvdb=None, tmdb=None, season=None, episode=None,
             except (PunchPlayError, ValueError, TypeError, KeyError) as exc:
                 _notify('Watchlist saved on PunchPlay, but the local list refresh failed: %s' % exc)
                 return
-            is_widget = 'plugin' not in control.infoLabel('Container.PluginName')
-            control.trigger_widget_refresh(update_library=is_widget, force=True)
-            if refresh and not is_widget:
-                control.refresh()
+            _reload_lists(refresh)
             return
         elif action == 'list_add':
             lists = [i for i in get_lists() if _list_writable(i)]
@@ -1435,10 +1437,7 @@ def manager(name, imdb=None, tvdb=None, tmdb=None, season=None, episode=None,
                 _refresh_manager_resource('resume', '/playback/in-progress')
         except (PunchPlayError, ValueError, TypeError, KeyError) as exc:
             _notify('Saved on PunchPlay, but the local refresh failed: %s' % exc)
-        is_widget = 'plugin' not in control.infoLabel('Container.PluginName')
-        control.trigger_widget_refresh(update_library=is_widget, force=True)
-        if refresh and not is_widget:
-            control.refresh()
+        _reload_lists(refresh)
     except (PunchPlayError, ValueError, TypeError) as exc:
         _notify('%s: %s failed on PunchPlay: %s' % (name, actions[select][0], exc))
 

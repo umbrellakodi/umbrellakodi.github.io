@@ -152,7 +152,7 @@ def manager_write(provider, tmdb, season, episode, remove, refresh):
     if not success:
         control.notification(message='Unable to update mapped show history on %s' % provider)
     if refresh: control.refresh()
-    control.trigger_widget_refresh()
+    control.trigger_widget_refresh(force=bool(refresh))
     return success
 
 
@@ -181,5 +181,5 @@ def mark(tmdb, season=None, episode=None, watched=5, refresh=False):
     if failures:
         control.notification(message='Unable to update mapped show history on: %s' % ', '.join(failures))
     if refresh: control.refresh()
-    control.trigger_widget_refresh()
+    control.trigger_widget_refresh(force=bool(refresh))
     return not failures

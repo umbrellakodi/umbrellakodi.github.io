@@ -1,4 +1,18 @@
-[B]Update - v6.8.017 - Dec 30th, 2026[/B]
+[B]Update - v6.8.018 - Dec 30th, 2026[/B]
+--[Change] Progress Episodes loads faster when a custom service is your watch history. 
+--[Change] TV show lists load faster.
+--[Change] Movie and episode lists with only a few resume points load faster.
+--[Change] Saved movie and show details, fanart and watched status are now stored in a format that takes less time to read.
+--[Fix] Simkl resume points no longer show up on other shows.
+--[Fix] Simkl resume points now also work for shows that Simkl identifies only by TVDb ID.
+--[Fix] The My Movies and My TV Shows menus are no longer saved again every time they are opened.
+--[Fix] Home-screen widgets now update shortly after you mark something watched or unwatched yourself.
+--[Fix] Home-screen widgets now also update right away after you remove shows with one of the TV show list managers.
+--[Fix] Sorting shows by Date Watched now works in your personal and liked Trakt lists. They stayed in the order set on Trakt's website.
+--[Fix] Sorting by Date Watched now also works in your Trakt collection and watchlist and their managers, for shows and movies.
+--[Fix] Trakt lists sorted by Date Watched now use the new order as soon as Trakt has registered what you watched, for shows and movies.
+
+[B]Update - v6.8.06 - Dec 30th, 2026[/B]
 --[Fix] Logs no longer contain debrid tokens, Easynews logins or API keys.
 --[Fix] Trakt and Simkl Unfinished Episodes and Unfinished Movies are no longer empty when one show or movie has no runtime. A single item without a runtime used to hide every other item in the list.
 --[Fix] Episodes that TMDb has no runtime for now use the runtime from Trakt, or else TMDb's runtime for the show, instead of showing none.

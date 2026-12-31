@@ -742,6 +742,18 @@ def get(function, duration, *args):
 		log_utils.error()
 		return None
 
+def get_fresh_many(function, duration, args):
+	"""{arg: value} for each single-argument call of function stored within duration minutes."""
+	keys = {_hash_function(function, (arg,)): arg for arg in args}
+	now = int(time())
+	return {keys[key]: synccache.decode_value(value) for key, (value, date) in synccache.read_many(_connect, keys).items()
+			if now - date < duration * 60}
+
+def store_many(function, values):
+	"""Store {arg: value} as get() would have stored each call of function."""
+	values = {arg: value for arg, value in values.items() if value is not None and not (type(value) in (str, list, dict) and not value)}
+	if values: synccache.write_many(_connect, {_hash_function(function, (arg,)): value for arg, value in values.items()})
+
 def timeout(function, *args, returnNone=False):
 	try:
 		stamp = synccache.date(_connect, _hash_function(function, args))

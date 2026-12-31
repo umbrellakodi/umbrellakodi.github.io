@@ -53,6 +53,18 @@ def fetch_show(imdb=None, tmdb=None, tvdb=None):
 		except: pass
 	return list
 
+def customised_ids(table):
+	"""The IMDb and TVDb IDs with custom artwork in table, or None if that is not known."""
+	try:
+		dbcon = db.connect(artworkFile, timeout=60)
+		try: return {str(value) for row in dbcon.execute('SELECT imdb, tvdb FROM %s' % table) for value in row}
+		finally: dbcon.close()
+	except: return None
+
+def may_be_customised(ids, imdb, tvdb):
+	"""False only if a fetch for these IDs cannot find anything."""
+	return ids is None or str(imdb) in ids or str(tvdb) in ids
+
 def fetch_season(imdb=None, tmdb=None, tvdb=None, season=None):
 	list = ''
 	try:

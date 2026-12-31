@@ -26,7 +26,7 @@ from resources.lib.modules import floppy
 from resources.lib.modules import scrob
 from resources.lib.modules import punchplay
 from resources.lib.modules import views
-from resources.lib.modules.playcount import getTVShowIndicators, getEpisodeOverlay, getShowCount, getSeasonIndicators
+from resources.lib.modules.playcount import getTVShowIndicators, getEpisodeOverlay, getShowCount, getSeasonIndicators, listing_custom_progress
 from resources.lib.modules.player import Bookmarks
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from resources.lib.modules import simkl
@@ -3081,7 +3081,9 @@ class Episodes:
 		rescrape_method = getSetting('rescrape.default2')
 		enable_playnext = getSetting('enable.playnext') == 'true'
 		indicators = getTVShowIndicators() # gives breakdown of (season, ep) watched
-		custom_progress = {}
+		custom_progress = listing_custom_progress(items, self.showunaired)
+		bookmarks = Bookmarks(listing=True)
+		custom_episode_art, custom_show_art = customArtwork.customised_ids('episodes'), customArtwork.customised_ids('shows')
 		isFolder = False if sysaction != 'episodes' else True
 		if airEnabled == 'true':
 			airZone, airLocation = getSetting('tvshows.air.zone'), getSetting('tvshows.air.location')
@@ -3261,11 +3263,13 @@ class Episodes:
 				ep_custom = None
 				show_custom = None
 				try:
-					ep_custom = customArtwork.fetch_episode(imdb, tmdb, tvdb, season, episode)
+					if customArtwork.may_be_customised(custom_episode_art, imdb, tvdb):
+						ep_custom = customArtwork.fetch_episode(imdb, tmdb, tvdb, season, episode)
 				except Exception:
 					pass
 				try:
-					show_custom = customArtwork.fetch_show(imdb, tvdb)
+					if customArtwork.may_be_customised(custom_show_art, imdb, tvdb):
+						show_custom = customArtwork.fetch_show(imdb, tvdb)
 				except Exception:
 					pass
 				if ep_custom or show_custom:
@@ -3418,7 +3422,7 @@ class Episodes:
 				blabel = tvshowtitle + ' S%02dE%02d' % (int(season), int(episode))
 				if not i.get('unaired') == 'true':
 					if not runtime: runtime = 2700
-					resumetime = Bookmarks().get(name=blabel, imdb=imdb, tmdb=tmdb, tvdb=tvdb, season=season, episode=episode, year=str(year), runtime=runtime, ck=True)
+					resumetime = bookmarks.get(name=blabel, imdb=imdb, tmdb=tmdb, tvdb=tvdb, season=season, episode=episode, year=str(year), runtime=runtime, ck=True)
 					# item.setProperty('TotalTime', str(runtime)) # Adding this property causes the Kodi bookmark CM items to be added
 					#item.setProperty('ResumeTime', str(resumetime))
 					try: item.setProperty('WatchedProgress', str(int(float(resumetime) / float(runtime) * 100))) # resumetime and runtime are both in minutes

@@ -1792,7 +1792,7 @@ def watch(content_type, name, imdb=None, tvdb=None, tmdb=None, season=None, epis
 			_clr_episode_progress_cache()
 	control.hide()
 	if refresh: control.refresh()
-	control.trigger_widget_refresh()
+	control.trigger_widget_refresh(force=bool(refresh)) # marked by the user: widgets must reload now
 	if season and not episode: name = '%s-Season%s...' % (name, season)
 	if season and episode: name = '%s-S%sxE%02d...' % (name, season, int(episode))
 	if getSetting('services.general.notifications') == 'true':
@@ -1821,7 +1821,7 @@ def unwatch(content_type, name, imdb=None, tvdb=None, tmdb=None, season=None, ep
 		if success: cachesyncTV(imdb, tvdb)
 	control.hide()
 	if refresh: control.refresh()
-	control.trigger_widget_refresh()
+	control.trigger_widget_refresh(force=bool(refresh)) # marked by the user: widgets must reload now
 	if season and not episode: name = '%s-Season%s...' % (name, season)
 	if season and episode: name = '%s-S%sxE%02d...' % (name, season, int(episode))
 	if getSetting('services.general.notifications') == 'true':

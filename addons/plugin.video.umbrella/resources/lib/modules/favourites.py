@@ -15,6 +15,9 @@ progressFile = control.joinPath(dataPath, 'progress.db')
 refreshWidget = control.setting('favourite.refreshwidgets') == 'true'
 refreshContainer = control.setting('favourite.refreshcontainer') == 'true'
 
+# Everything addFavourite() and deleteFavourite() read from a movie's or show's metadata.
+FAVOURITE_FIELDS = ('title', 'tvshowtitle', 'year', 'poster', 'fanart', 'clearart', 'clearlogo', 'discart', 'imdb', 'tmdb', 'tvdb')
+
 
 def getFavourites(content):
 	try:

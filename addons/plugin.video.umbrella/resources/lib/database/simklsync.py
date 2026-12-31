@@ -54,9 +54,8 @@ def fetch_bookmarks(imdb, tmdb='', tvdb='', season=None, episode=None, ret_all=N
 					except: pass
 			else:
 				# Normalize all IDs to strings — insert_bookmarks stores TEXT, but meta may pass integers
-				_imdb = str(imdb or '')
-				_tmdb = str(tmdb or '')
-				_tvdb = str(tvdb or '')
+				# and a missing ID stored or passed as 'None' or '0' identifies nothing.
+				_imdb, _tmdb, _tvdb = ('' if str(i) in ('None', '0') else str(i) for i in (imdb, tmdb, tvdb))
 				_season = str(season or '')
 				_episode = str(episode or '')
 				try: # Priority 1 — imdb + tvdb
@@ -93,14 +92,7 @@ def fetch_bookmarks(imdb, tmdb='', tvdb='', season=None, episode=None, ret_all=N
 										progress = (match[0], match[2])
 										log_utils.log('Getting resume from database tmdb+season+episode. Match: %s' % (str(match)), 1)
 									else: progress = match[12]
-								except:
-									try: # Priority 6 — season+episode only, no ID guard (all IDs may be absent from Simkl /sync/playback; table has at most 1 active episode)
-										match = dbcur.execute('''SELECT * FROM bookmarks WHERE (season=? AND episode=? AND NOT percent_played='0' AND NOT percent_played='')''', (_season, _episode)).fetchone()
-										if ret_type == 'resume_info':
-											progress = (match[0], match[2])
-											log_utils.log('Getting resume from database season+episode only. Match: %s' % (str(match)), 1)
-										else: progress = match[12]
-									except: pass
+								except: pass # never by season+episode alone: that is another show's resume point
 	except:
 
 		log_utils.error()
@@ -139,6 +131,7 @@ def insert_bookmarks(items):
 				title = ep.get('title', '')
 				imdb = str(show_ids.get('imdb', ''))
 				tmdb = str(show_ids.get('tmdb', ''))
+				tvdb = str(show_ids.get('tvdb') or '') # some shows have no other usable ID
 				season = str(ep.get('season', ''))
 				episode = str(ep.get('number', ep.get('episode', '')))  # Simkl GET /sync/playback uses "number" key
 			else:
